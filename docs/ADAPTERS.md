@@ -66,7 +66,8 @@ reasoning length. Cost: **unavailable** (Codex does not report it). Subagents: u
 
 ### Gemini CLI (`gemini-cli`)
 
-Gemini CLI 0.55.1. Real failure fixture (`fixtures/gemini-cli/auth-error.txt`: the individual Code Assist tier
+Gemini CLI 0.55.1 stopped at the interactive login prompt during a live text-only check.
+Arena reported an authentication error. Earlier real failure fixture (`fixtures/gemini-cli/auth-error.txt`: the individual Code Assist tier
 was retired, which the adapter classifies as an auth error). Success shape from the documented
 `--output-format stream-json` and marked synthetic.
 
@@ -80,7 +81,9 @@ Telemetry: result stats (tokens, tool calls, duration), tool use and results, me
 
 ### OpenCode (`opencode`)
 
-OpenCode 2.0.4. Real failure fixture (`fixtures/opencode/provider-error.ndjson`, no provider configured).
+OpenCode 2.0.4 returned the requested `ARENA_READY` text event through Arena in a live check.
+It made no tool calls and reported neither cost nor tokens. File editing remains unverified.
+Earlier real failure fixture (`fixtures/opencode/provider-error.ndjson`, no provider configured).
 Success shape from the documented `run --format json` and marked synthetic.
 
 ```

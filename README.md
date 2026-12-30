@@ -214,6 +214,6 @@ Requirements: Node 22 or newer, pnpm 10, git. Windows, macOS and Linux are suppo
 
 ## Status
 
-Local battles, the demo, the report, the CLI, the MCP server, the web app and the community leaderboard foundation are implemented and tested (see `pnpm test`). Claude Code and Codex have completed live tasks. Gemini CLI and OpenCode have synthetic success fixtures and no verified live success here. See [adapter evidence](docs/ADAPTERS.md). Verified cloud execution, the LLM judge and paid tiers are modeled, not shipped.
+Local battles, the demo, the report, the CLI, the MCP server, the web app and the community leaderboard foundation are implemented and tested (see `pnpm test`). Claude Code and Codex have completed live coding tasks. OpenCode returned a live text response. Gemini CLI stopped at authentication. See [adapter evidence](docs/ADAPTERS.md). Verified cloud execution, the LLM judge and paid tiers are modeled, not shipped.
 
 License: MIT.

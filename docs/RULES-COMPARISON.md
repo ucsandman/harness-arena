@@ -71,5 +71,6 @@ for (const [x, y] of [
 
 An earlier pair picked up the same parent instructions on both sides and was excluded.
 A separate Claude Code attempt stopped at a usage limit on both sides. Neither is a
-performance result. Gemini CLI 0.55.1 and OpenCode 2.0.4 accepted the flag sets
-with help requested. Successful live tasks on those two remain unverified.
+performance result. In a separate text-only check, Gemini CLI 0.55.1 stopped at
+authentication. OpenCode 2.0.4 returned the requested text. Neither was evaluated
+on the coding task above.
