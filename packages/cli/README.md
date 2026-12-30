@@ -9,17 +9,18 @@ agent CLI there, captures normalized telemetry, evaluates both sides with your r
 and renders `report.html`.
 
 Arena never proxies model traffic, never reads provider credentials, and never pays for model usage.
-Nothing leaves your machine unless you ask it to.
+Live tasks go to the selected agent CLI and may reach its model provider. Use the demo for an offline run.
 
-## Install
+## Install from the release candidate
 
-```bash
-npm install -g harness-arena     # `arena` and `harness-arena`
-npx harness-arena demo           # or try it without installing
+With Node 22+ and Git on PATH, run these from the directory containing the tarball.
+
+```sh
+npm install ./harness-arena-0.1.0.tgz
+npx --no-install arena demo
 ```
 
-Node 22+, git on `PATH`, and one signed-in agent CLI (Claude Code, Codex, Gemini CLI, OpenCode). The
-demo needs none of them.
+A real battle needs a signed-in agent CLI. The demo uses recorded fixtures.
 
 ## Three commands to start
 

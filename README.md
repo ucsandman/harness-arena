@@ -13,6 +13,10 @@ A **harness** is everything around the model: `CLAUDE.md`, `AGENTS.md`, hooks, s
 
 ## Quick start
 
+[Build and install a local CLI tarball](docs/CLI-RELEASE.md) or use the checkout below.
+See [a live Codex comparison in both orders](docs/RULES-COMPARISON.md) for a small example
+of what a comparison can and cannot tell you.
+
 ```bash
 pnpm install
 pnpm build:packages
@@ -210,6 +214,6 @@ Requirements: Node 22 or newer, pnpm 10, git. Windows, macOS and Linux are suppo
 
 ## Status
 
-Local battles, the demo, the report, the CLI, the MCP server, the web app and the community leaderboard foundation are implemented and tested (see `pnpm test`). Only the Claude Code success path has been verified against a live CLI; Codex, Gemini and OpenCode adapters were built from real failure captures plus synthetic success fixtures and are marked accordingly in [docs/ADAPTERS.md](docs/ADAPTERS.md). Verified cloud execution, the LLM judge and paid tiers are modeled, not shipped.
+Local battles, the demo, the report, the CLI, the MCP server, the web app and the community leaderboard foundation are implemented and tested (see `pnpm test`). Claude Code and Codex have completed live tasks. Gemini CLI and OpenCode have synthetic success fixtures and no verified live success here. See [adapter evidence](docs/ADAPTERS.md). Verified cloud execution, the LLM judge and paid tiers are modeled, not shipped.
 
 License: MIT.

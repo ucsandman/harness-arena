@@ -48,7 +48,9 @@ writes, subagents (`subagent_stats`), turns, thinking length, context compaction
 
 ### Codex (`codex`)
 
-Codex CLI 0.154.0. Real failure fixture (`fixtures/codex/usage-limit.ndjson`) captured live; the success
+Codex CLI 0.180.0 on Windows completed [four live runs](RULES-COMPARISON.md). The requested model was gpt-6-luna.
+
+Earlier coverage on 0.154.0. Real failure fixture (`fixtures/codex/usage-limit.ndjson`) captured live; the success
 shape follows OpenAI's documented `codex exec --json` JSONL and is marked synthetic.
 
 ```
