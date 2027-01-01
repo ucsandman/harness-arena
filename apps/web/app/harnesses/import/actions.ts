@@ -5,6 +5,7 @@ import { revalidatePath } from 'next/cache';
 import { getCurrentUser } from '@/lib/auth';
 import { db } from '@/lib/db';
 import { inspectToken } from '@/lib/env';
+import { clearHeadToHead } from '@/lib/head-to-head';
 import { inspectGithubHarness, saveHarness } from '@/lib/harness-import';
 
 /**
@@ -33,6 +34,7 @@ export async function saveHarnessAction(formData: FormData): Promise<void> {
     githubRepo: result.repository,
   });
 
+  clearHeadToHead();
   revalidatePath('/harnesses');
   redirect(`/harnesses/${saved.slug}?saved=1`);
 }

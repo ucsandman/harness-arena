@@ -20,6 +20,8 @@ export default function robots(): MetadataRoute.Robots {
           '/challenges/new',
           '/tournaments/new',
           '/bounties/new',
+          // the filters of a matchup; the matchup itself stays indexable
+          '/harnesses/*/vs/*?*',
         ],
       },
     ],

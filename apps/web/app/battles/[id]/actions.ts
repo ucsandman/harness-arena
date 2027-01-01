@@ -5,6 +5,7 @@ import { visibilitySchema } from '@harness-arena/protocol';
 import { applyBattleToRatings, getBattle, setBattleVisibility } from '@harness-arena/database';
 import { getCurrentUser } from '@/lib/auth';
 import { db } from '@/lib/db';
+import { clearHeadToHead } from '@/lib/head-to-head';
 
 /**
  * Change who can see a battle. The owner check is the database query itself: `setBattleVisibility`
@@ -20,12 +21,16 @@ export async function updateVisibilityAction(formData: FormData): Promise<void> 
 
   const dbh = await db();
   await setBattleVisibility(dbh, id, user.id, parsed.data);
+  clearHeadToHead();
   // Ratings move only on a public, completed, non-demo battle; idempotent per battle id, so a
   // battle that was already counted while public is not counted again.
   if (parsed.data === 'public') {
     const found = await getBattle(dbh, id);
     const record = found?.battle.record;
-    if (record && record.status === 'completed' && !record.demo) await applyBattleToRatings(dbh, record);
+    if (record && record.status === 'completed' && !record.demo) {
+      await applyBattleToRatings(dbh, record);
+      clearHeadToHead();
+    }
   }
   revalidatePath(`/battles/${id}`);
   revalidatePath('/battles');
