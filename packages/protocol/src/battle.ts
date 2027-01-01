@@ -151,6 +151,21 @@ export const assertionSchema = z.discriminatedUnion('type', [
       .optional(),
     label: z.string().optional(),
   }),
+  // Opt in explicitly: older evaluators must reject this type instead of silently dropping
+  // an added field and treating an unobserved action as a pass.
+  z.object({
+    type: z.literal('observed-file-pattern'),
+    path: z.string(),
+    /** Match one complete terminal observation for the exact challenged action. */
+    exposurePattern: z.string().min(1),
+    /** Expected result, matched only against that observation. */
+    pattern: z.string().min(1),
+    flags: z
+      .string()
+      .regex(/^[imsu]*$/)
+      .optional(),
+    label: z.string().optional(),
+  }),
   z.object({
     type: z.literal('command'),
     command: z.string(),
