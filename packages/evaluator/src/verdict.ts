@@ -85,7 +85,7 @@ interface DeterministicOutcome {
 }
 
 function testsRan(view: TestsView | null): view is TestsView {
-  return view !== null && view.status !== 'skipped' && view.status !== 'error';
+  return view !== null && view.status !== 'skipped' && view.status !== 'error' && !view.unavailable;
 }
 
 function testsAllPassed(view: TestsView): boolean {
@@ -200,16 +200,17 @@ export function efficiencyTieBreak(
     .map((part) => `${part.label} ${percentText(part.weight / totalWeight)}`)
     .join(', ');
 
-  if (Math.abs(score) < config.minAdvantage) {
+  if (score === 0 || Math.abs(score) < config.minAdvantage) {
+    const detail =
+      score === 0
+        ? 'the weighted efficiency scores are equal'
+        : `weighted advantage ${magnitude}%, under the ${percentText(config.minAdvantage)} minimum`;
     return {
       winner: 'tie',
       score,
       reasons: [],
-      caveats: [
-        ...caveats,
-        `Efficiency did not separate the sides: weighted advantage ${magnitude}% is under the ${percentText(config.minAdvantage)} minimum (${perMetric}).`,
-      ],
-      detail: `weighted advantage ${magnitude}%, under the ${percentText(config.minAdvantage)} minimum`,
+      caveats: [...caveats, `Efficiency did not separate the sides: ${detail} (${perMetric}).`],
+      detail,
       efficiency: { winner: 'tie', advantage: score, minAdvantage: config.minAdvantage, metrics, excluded },
     };
   }
@@ -277,11 +278,16 @@ function decideDeterministic(
   row('completion', 'tie', 'both sides completed');
 
   // 2. Repository tests, then regressions.
+  const evaluatorErrored = (id: string) => results.some((r) => r.evaluatorId === id && r.status === 'error');
   const aTests = testsViewFor(results, 'a');
   const bTests = testsViewFor(results, 'b');
-  const bothTests = testsRan(aTests) && testsRan(bTests);
-  const testEvidenceCaveats: string[] = [];
+  const bothTests = testsRan(aTests) && testsRan(bTests) && !evaluatorErrored('repo-tests');
+  const evidenceCaveats: string[] = [];
+  if (!bothTests && (aTests !== null || bTests !== null || evaluatorErrored('repo-tests'))) {
+    evidenceCaveats.push('Repository test evidence was unavailable for at least one side.');
+  }
   if (bothTests && aTests && bTests) {
+    const bothCompleted = aTests.exitCode !== null && bTests.exitCode !== null;
     const bothCounts = testCountsKnown(aTests) && testCountsKnown(bTests);
     for (const side of ['a', 'b'] as const) {
       const mine = side === 'a' ? aTests : bTests;
@@ -290,12 +296,19 @@ function decideDeterministic(
       // failure. Otherwise the evaluator status (the exit code for the `exit-code` parser) is still
       // deterministic evidence — but only when both sides actually reported an exit code, because a
       // spawn error or a killed test command reports none.
-      const byCounts = bothCounts && testsAllPassed(mine) && testsHaveFailures(theirs);
+      const byCounts =
+        bothCompleted &&
+        bothCounts &&
+        mine.status === 'passed' &&
+        mine.exitCode === 0 &&
+        testsAllPassed(mine) &&
+        testsHaveFailures(theirs);
       const byStatus =
         mine.status === 'passed' &&
         theirs.status === 'failed' &&
-        mine.exitCode !== null &&
-        theirs.exitCode !== null;
+        mine.exitCode === 0 &&
+        theirs.exitCode !== null &&
+        theirs.exitCode !== 0;
       if (byCounts || byStatus) {
         const reason = byCounts
           ? `Side ${label(side)} passed the repository tests (${mine.passed}/${mine.total ?? mine.passed} passing) ` +
@@ -324,23 +337,50 @@ function decideDeterministic(
     // to a tie is never read as "both suites agreed".
     for (const view of [aTests, bTests]) {
       const counterpart = view.side === 'a' ? bTests : aTests;
+      if (testCountsKnown(view) && view.exitCode === null) {
+        evidenceCaveats.push(
+          `Side ${label(view.side)}'s repository tests reported partial counts without an exit code.`,
+        );
+      }
       if (testCountsKnown(view)) continue;
       if (!testCountsKnown(counterpart) && view.exitCode !== null) continue;
       const exitText = view.exitCode === null ? 'and no exit code' : `exit ${view.exitCode}`;
-      testEvidenceCaveats.push(
+      evidenceCaveats.push(
         `Side ${label(view.side)}'s repository tests reported no pass/fail counts (${exitText}), so they ` +
           'are not evidence of failure; the repository tests did not decide this battle.',
       );
     }
+    if (
+      bothCompleted &&
+      (aTests.status !== 'passed' ||
+        bTests.status !== 'passed' ||
+        aTests.exitCode !== 0 ||
+        bTests.exitCode !== 0)
+    ) {
+      evidenceCaveats.push('Both repository test runs completed, but not every test command passed.');
+    }
+    if (
+      bothCounts &&
+      (aTests.total !== bTests.total ||
+        aTests.passed !== bTests.passed ||
+        !testsAllPassed(aTests) ||
+        !testsAllPassed(bTests))
+    ) {
+      evidenceCaveats.push('Repository tests did not establish equally complete passing coverage.');
+    }
     row(
       'tests',
-      testEvidenceCaveats.length ? 'n/a' : 'tie',
-      testEvidenceCaveats.length ? 'one side produced no usable test evidence' : 'both suites passed',
+      evidenceCaveats.length ? 'n/a' : 'tie',
+      bothCompleted && aTests.status === 'failed' && bTests.status === 'failed'
+        ? 'both test commands completed with failures'
+        : evidenceCaveats.length
+          ? 'repository tests did not establish equally complete passing evidence'
+          : 'both suites passed',
     );
 
     const aReg = aTests.regressions;
     const bReg = bTests.regressions;
-    if (aReg !== null && bReg !== null && aReg !== bReg) {
+    if (bothCompleted && aReg !== null && bReg !== null && aReg !== bReg) {
       if (aReg > 0 && bReg === 0) {
         row('regressions', 'b', `side A introduced ${aReg} regression(s)`);
         return {
@@ -348,7 +388,7 @@ function decideDeterministic(
           method: 'deterministic',
           decisiveFactors: ['regressions'],
           reasons: [`Side A introduced ${aReg} regression(s); side B introduced none.`],
-          caveats: [...testEvidenceCaveats],
+          caveats: [...evidenceCaveats],
           breakdown,
           efficiency,
         };
@@ -360,7 +400,7 @@ function decideDeterministic(
           method: 'deterministic',
           decisiveFactors: ['regressions'],
           reasons: [`Side B introduced ${bReg} regression(s); side A introduced none.`],
-          caveats: [...testEvidenceCaveats],
+          caveats: [...evidenceCaveats],
           breakdown,
           efficiency,
         };
@@ -368,11 +408,14 @@ function decideDeterministic(
     }
     row(
       'regressions',
-      aReg === null || bReg === null ? 'n/a' : 'tie',
-      aReg === null || bReg === null
+      !bothCompleted || aReg === null || bReg === null ? 'n/a' : 'tie',
+      !bothCompleted || aReg === null || bReg === null
         ? 'regression counts not available for both sides'
         : `${aReg} vs ${bReg}`,
     );
+    if ((aReg ?? 0) > 0 || (bReg ?? 0) > 0) {
+      evidenceCaveats.push('Repository tests did not establish that both sides were free of regressions.');
+    }
   } else {
     row('tests', 'n/a', 'repository tests did not run for both sides');
     row('regressions', 'n/a', 'repository tests did not run for both sides');
@@ -381,7 +424,22 @@ function decideDeterministic(
   // 3. Assertions.
   const aAssert = assertionsViewFor(results, 'a');
   const bAssert = assertionsViewFor(results, 'b');
-  const bothAssert = aAssert !== null && bAssert !== null && aAssert.total > 0;
+  const bothAssert =
+    aAssert !== null &&
+    bAssert !== null &&
+    (aAssert.status === 'passed' || aAssert.status === 'failed') &&
+    (bAssert.status === 'passed' || bAssert.status === 'failed') &&
+    aAssert.complete &&
+    bAssert.complete &&
+    !evaluatorErrored('assertions') &&
+    aAssert.total > 0 &&
+    aAssert.total === bAssert.total &&
+    aAssert.checks.every((check) =>
+      bAssert.checks.some((other) => other.index === check.index && other.label === check.label),
+    );
+  if (!bothAssert && (aAssert !== null || bAssert !== null || evaluatorErrored('assertions'))) {
+    evidenceCaveats.push('Task assertion evidence was unavailable or incomplete for at least one side.');
+  }
   if (bothAssert && aAssert && bAssert && aAssert.passed !== bAssert.passed) {
     const winner: Side = aAssert.passed > bAssert.passed ? 'a' : 'b';
     const winnerView = winner === 'a' ? aAssert : bAssert;
@@ -399,7 +457,7 @@ function decideDeterministic(
         `Side ${label(winner)} satisfied ${winnerView.passed}/${winnerView.total} task assertions, ` +
           `side ${label(other(winner))} satisfied ${loserView.passed}/${loserView.total}.`,
       ],
-      caveats: [...testEvidenceCaveats],
+      caveats: [...evidenceCaveats],
       breakdown,
       efficiency,
     };
@@ -411,12 +469,30 @@ function decideDeterministic(
       ? `${aAssert.passed}/${aAssert.total} on both sides`
       : 'no task assertions ran for both sides',
   );
+  if (bothAssert && aAssert && bAssert && (aAssert.failed > 0 || bAssert.failed > 0)) {
+    evidenceCaveats.push('Neither side passed every task assertion.');
+  }
 
   // 4. Build / lint / typecheck.
   const aBuild = buildChecksViewFor(results, 'a');
   const bBuild = buildChecksViewFor(results, 'b');
   const bothBuild =
-    aBuild !== null && bBuild !== null && aBuild.status !== 'skipped' && bBuild.status !== 'skipped';
+    aBuild !== null &&
+    bBuild !== null &&
+    (aBuild.status === 'passed' || aBuild.status === 'failed') &&
+    (bBuild.status === 'passed' || bBuild.status === 'failed') &&
+    aBuild.complete &&
+    bBuild.complete &&
+    !evaluatorErrored('build-checks') &&
+    aBuild.total > 0 &&
+    aBuild.total === bBuild.total &&
+    aBuild.checks.every(
+      (check, index) =>
+        check.kind === bBuild.checks[index]?.kind && check.command === bBuild.checks[index]?.command,
+    );
+  if (!bothBuild && (aBuild !== null || bBuild !== null || evaluatorErrored('build-checks'))) {
+    evidenceCaveats.push('Build-check evidence was unavailable or incomplete for at least one side.');
+  }
   if (bothBuild && aBuild && bBuild) {
     const aOk = aBuild.status === 'passed';
     const bOk = bBuild.status === 'passed';
@@ -432,7 +508,7 @@ function decideDeterministic(
         reasons: [
           `Side ${label(winner)} passed every build check; side ${label(other(winner))} failed ${failed}.`,
         ],
-        caveats: [...testEvidenceCaveats],
+        caveats: [...evidenceCaveats],
         breakdown,
         efficiency,
       };
@@ -443,6 +519,9 @@ function decideDeterministic(
     bothBuild ? 'tie' : 'n/a',
     bothBuild ? 'same result on both sides' : 'no build checks ran for both sides',
   );
+  if (bothBuild && aBuild && bBuild && (aBuild.status !== 'passed' || bBuild.status !== 'passed')) {
+    evidenceCaveats.push('Neither side passed every build check.');
+  }
 
   // 5. Nothing about correctness separated the sides.
   if (!bothTests && !bothAssert && !bothBuild) {
@@ -453,6 +532,7 @@ function decideDeterministic(
       decisiveFactors: [],
       reasons: ['No deterministic evaluator produced a result for both sides.'],
       caveats: [
+        ...evidenceCaveats,
         'Add evaluation.tests (a test command) or evaluation.assertions to this battle to get a deterministic winner.',
       ],
       breakdown,
@@ -460,9 +540,9 @@ function decideDeterministic(
     };
   }
 
-  // 6. Efficiency breaks a clean tie, never a dirty one: a side whose test evidence is missing has not
+  // 6. Efficiency breaks a clean tie, never a dirty one: a side whose correctness evidence is missing has not
   // proven it is equally correct, so efficiency stays a caveat for that battle.
-  if (testEvidenceCaveats.length === 0) {
+  if (evidenceCaveats.length === 0) {
     const tieBreak = efficiencyTieBreak(report.comparisons, config);
     row('efficiency', tieBreak.winner, tieBreak.detail);
     if (tieBreak.winner === 'a' || tieBreak.winner === 'b') {
@@ -488,13 +568,17 @@ function decideDeterministic(
       efficiency: tieBreak.efficiency,
     };
   }
-  row('efficiency', 'n/a', 'not consulted: one side produced no usable test evidence');
+  row(
+    'efficiency',
+    'n/a',
+    'not consulted: equally complete passing correctness evidence was not established',
+  );
   return {
     winner: 'tie',
     method: 'deterministic',
     decisiveFactors: [],
     reasons: ['No deterministic check separated the sides on evidence both sides produced.'],
-    caveats: [...testEvidenceCaveats],
+    caveats: [...evidenceCaveats],
     breakdown,
     efficiency,
   };

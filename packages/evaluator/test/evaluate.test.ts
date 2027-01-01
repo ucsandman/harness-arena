@@ -5,7 +5,15 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { METRIC_KEYS, evaluationReportSchema, verdictSchema } from '@harness-arena/protocol';
 import type { Evaluator } from '../src/index.js';
 import { createFakeJudge, decideVerdict, evaluateBattle, makeTestOutcome } from '../src/index.js';
-import { fakeRunner, makeCtx, makeSpec, shellLineOf } from './helpers.js';
+import {
+  assertionsResult,
+  buildResult,
+  fakeRunner,
+  makeCtx,
+  makeSpec,
+  metricsWith,
+  shellLineOf,
+} from './helpers.js';
 
 let workspace: string;
 
@@ -102,6 +110,155 @@ describe('evaluateBattle', () => {
     const report = await evaluateBattle(ctx, [broken]);
     expect(report.unavailable[0]).toMatchObject({ evaluatorId: 'repo-tests' });
     expect(report.unavailable[0]?.reason).toContain('bad spec');
+    expect(report.results).toContainEqual(
+      expect.objectContaining({ evaluatorId: 'repo-tests', side: null, status: 'error' }),
+    );
+  });
+
+  it('marks configured evaluators returning no results as errors without inventing omitted evaluators', async () => {
+    const spec = makeSpec({
+      evaluation: {
+        tests: { command: 'test' },
+        build: ['build'],
+        assertions: [{ type: 'max-files-changed', max: 5 }],
+      },
+    });
+    const { ctx } = makeCtx({ spec });
+    for (const id of ['repo-tests', 'build-checks', 'assertions']) {
+      const evaluator: Evaluator = { id, kind: 'deterministic', applies: () => true, run: async () => [] };
+      const report = await evaluateBattle(ctx, [evaluator]);
+      expect(report.results).toEqual([
+        expect.objectContaining({ evaluatorId: id, side: null, status: 'error' }),
+      ]);
+      expect(report.unavailable.map((entry) => entry.evaluatorId)).toEqual([id]);
+    }
+    expect((await evaluateBattle(ctx, [])).results).toEqual([]);
+    for (const evaluator of [
+      { id: 'assertions', kind: 'deterministic' as const, applies: () => false, run: async () => [] },
+      {
+        id: 'assertions',
+        kind: 'deterministic' as const,
+        applies: () => true,
+        run: async () => [assertionsResult('a', 1, 1)],
+      },
+    ]) {
+      const report = await evaluateBattle(ctx, [evaluator]);
+      expect(report.results).toEqual([
+        expect.objectContaining({ evaluatorId: 'assertions', status: 'error' }),
+      ]);
+    }
+  });
+
+  it('rejects equally truncated configured checks and retains independent correctness evidence', async () => {
+    const spec = makeSpec({
+      evaluation: {
+        build: ['one', 'two'],
+        assertions: [
+          { type: 'max-files-changed', max: 5 },
+          { type: 'max-files-changed', max: 10 },
+        ],
+      },
+    });
+    const metric = (value: number) => ({ value, status: 'observed' as const, source: 'cli' });
+    const { ctx } = makeCtx({
+      spec,
+      a: { metrics: metricsWith({ duration_ms: metric(100) }) },
+      b: { metrics: metricsWith({ duration_ms: metric(1000) }) },
+    });
+    for (const [id, pair] of [
+      ['assertions', [assertionsResult('a', 1, 1), assertionsResult('b', 0, 1)]],
+      ['build-checks', [buildResult('a', 1, 1), buildResult('b', 0, 1)]],
+    ] as const) {
+      const evaluator: Evaluator = {
+        id,
+        kind: 'deterministic',
+        applies: () => true,
+        run: async () => [...pair],
+      };
+      const report = await evaluateBattle(ctx, [evaluator]);
+      expect(report.results).toEqual([
+        expect.objectContaining({ evaluatorId: id, side: null, status: 'error' }),
+      ]);
+      expect(decideVerdict(report, ctx.sides).winner).toBe('inconclusive');
+    }
+    const truncated: Evaluator = {
+      id: 'assertions',
+      kind: 'deterministic',
+      applies: () => true,
+      run: async () => [assertionsResult('a', 1, 1), assertionsResult('b', 0, 1)],
+    };
+    const complete: Evaluator = {
+      id: 'build-checks',
+      kind: 'deterministic',
+      applies: () => true,
+      run: async () => [buildResult('a', 2, 2), buildResult('b', 1, 2)],
+    };
+    const report = await evaluateBattle(ctx, [truncated, complete]);
+    expect(decideVerdict(report, ctx.sides)).toMatchObject({ winner: 'a', decisiveFactors: ['build'] });
+  });
+
+  it('does not present an unavailable assertion as a failed check in evidence', async () => {
+    const spec = makeSpec({ evaluation: { assertions: [{ type: 'max-files-changed', max: 5 }] } });
+    const { ctx } = makeCtx({ spec });
+    const unavailable = assertionsResult('a', 0, 1);
+    unavailable.status = 'error';
+    unavailable.details = {
+      passed: 0,
+      failed: 0,
+      total: 1,
+      checks: [{ index: 0, label: 'check', passed: false, unavailable: true }],
+    };
+    const available = assertionsResult('b', 1, 1);
+    available.details = {
+      passed: 1,
+      failed: 0,
+      total: 1,
+      checks: [{ index: 0, label: 'check', passed: true }],
+    };
+    const evaluator: Evaluator = {
+      id: 'assertions',
+      kind: 'deterministic',
+      applies: () => true,
+      run: async () => [unavailable, available],
+    };
+    const report = await evaluateBattle(ctx, [evaluator]);
+    expect(report.evidence).toContainEqual(
+      expect.objectContaining({ label: 'Assertion: check', a: null, b: 'passed', favors: 'none' }),
+    );
+  });
+
+  it('allows efficiency for unconfigured skips but not for a configured empty factor', async () => {
+    const spec = makeSpec({ evaluation: { assertions: [{ type: 'max-files-changed', max: 5 }] } });
+    const metric = (value: number) => ({ value, status: 'observed' as const, source: 'cli' });
+    const { ctx } = makeCtx({
+      spec,
+      a: { metrics: metricsWith({ duration_ms: metric(100) }) },
+      b: { metrics: metricsWith({ duration_ms: metric(1000) }) },
+    });
+    expect(decideVerdict(await evaluateBattle(ctx), ctx.sides)).toMatchObject({
+      winner: 'a',
+      decisiveFactors: ['efficiency'],
+    });
+    const configured = makeSpec({
+      evaluation: { tests: { command: 'test' }, assertions: [{ type: 'max-files-changed', max: 5 }] },
+    });
+    const { ctx: configuredCtx } = makeCtx({ spec: configured, a: ctx.sides.a, b: ctx.sides.b });
+    const empty: Evaluator = {
+      id: 'repo-tests',
+      kind: 'deterministic',
+      applies: () => true,
+      run: async () => [],
+    };
+    const assertions: Evaluator = {
+      id: 'assertions',
+      kind: 'deterministic',
+      applies: () => true,
+      run: async () => [assertionsResult('a', 1, 1), assertionsResult('b', 1, 1)],
+    };
+    expect(
+      decideVerdict(await evaluateBattle(configuredCtx, [empty, assertions]), configuredCtx.sides)
+        .decisiveFactors,
+    ).not.toContain('efficiency');
   });
 
   it('treats a deterministic evaluator that could only skip as unavailable evidence', async () => {
@@ -112,6 +269,27 @@ describe('evaluateBattle', () => {
     expect(
       report.results.filter((r) => r.evaluatorId === 'repo-tests').every((r) => r.status === 'skipped'),
     ).toBe(true);
+  });
+
+  it('does not turn a timed-out or unstarted build check into a correctness failure', async () => {
+    for (const unknown of [
+      { exitCode: null, timedOut: true },
+      { exitCode: null, spawnError: 'could not start' },
+      { exitCode: 0, aborted: true },
+      { exitCode: 0, timedOut: true },
+    ]) {
+      const spec = makeSpec({ evaluation: { build: ['npm run build'] } });
+      const { ctx } = makeCtx({
+        spec,
+        runner: fakeRunner((_call, i) => (i === 0 ? { exitCode: 0 } : unknown)),
+      });
+      const report = await evaluateBattle(ctx);
+      const builds = report.results.filter((r) => r.evaluatorId === 'build-checks');
+      expect(builds).toHaveLength(2);
+      expect(builds[0]).toMatchObject({ side: 'a', status: 'passed' });
+      expect(builds[1]).toMatchObject({ side: 'b', status: 'error', score: null });
+      expect(decideVerdict(report, ctx.sides).winner).toBe('inconclusive');
+    }
   });
 
   it('compares every protocol metric and builds evidence', async () => {

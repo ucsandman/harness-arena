@@ -26,6 +26,24 @@ function testsSpec(overrides: Record<string, unknown> = {}) {
 }
 
 describe('computeRegressions', () => {
+  it('does not compare an unavailable baseline with a completed suite', () => {
+    expect(
+      computeRegressions(
+        makeTestOutcome({ exitCode: null, failed: 0, total: 0 }),
+        makeTestOutcome({ exitCode: 1, failed: 1, failingTests: ['new failure'] }),
+      ),
+    ).toMatchObject({ count: null, method: 'unknown' });
+  });
+
+  it('uses count deltas when only one failure-name list is complete', () => {
+    expect(
+      computeRegressions(
+        makeTestOutcome({ exitCode: 1, failed: 1, failingTests: ['old failure'] }),
+        makeTestOutcome({ exitCode: 1, failed: 2 }),
+      ),
+    ).toEqual({ count: 1, tests: [], method: 'counts' });
+  });
+
   it('has no answer without a baseline', () => {
     expect(computeRegressions(null, makeTestOutcome({ failed: 2 }))).toEqual({
       count: null,
@@ -67,6 +85,27 @@ describe('computeRegressions', () => {
 });
 
 describe('repoTestsEvaluator', () => {
+  it.each([{ exitCode: null }, { exitCode: 0, timedOut: true }, { exitCode: 1, aborted: true }])(
+    'marks unavailable execution as error even with parsed counts: %j',
+    async (failure) => {
+      const { ctx } = makeCtx({
+        spec: testsSpec(),
+        runner: fakeRunner({ ...failure, stdout: PASS_OUTPUT }),
+      });
+      const results = await repoTestsEvaluator.run(ctx);
+      expect(results[0]).toMatchObject({ side: 'a', status: 'error', score: null });
+    },
+  );
+
+  it('rejects lifecycle flags on an engine-reused outcome', async () => {
+    const { ctx } = makeCtx({
+      spec: testsSpec(),
+      a: { postTests: makeTestOutcome({ exitCode: 0, passed: 4, failed: 0, total: 4, aborted: true }) },
+    });
+    const results = await repoTestsEvaluator.run(ctx);
+    expect(results[0]).toMatchObject({ side: 'a', status: 'error', score: null });
+  });
+
   it('applies only when a test command is configured', () => {
     expect(repoTestsEvaluator.applies(makeCtx({}).ctx)).toBe(false);
     expect(repoTestsEvaluator.applies(makeCtx({ spec: testsSpec() }).ctx)).toBe(true);
@@ -245,6 +284,18 @@ describe('repoTestsEvaluator', () => {
 });
 
 describe('buildChecksEvaluator', () => {
+  it('preserves earlier side results when a later process runner rejects', async () => {
+    const spec = makeSpec({ evaluation: { build: ['npm run build'] } });
+    const runner = fakeRunner((_call, index) => {
+      if (index === 1) throw new Error('runner failed');
+      return { exitCode: 1 };
+    });
+    const { ctx } = makeCtx({ spec, runner });
+    const results = await buildChecksEvaluator.run(ctx);
+    expect(results[0]).toMatchObject({ side: 'a', status: 'failed', score: 0 });
+    expect(results[1]).toMatchObject({ side: 'b', status: 'error', score: null });
+  });
+
   it('does not apply without commands', () => {
     expect(buildChecksEvaluator.applies(makeCtx({}).ctx)).toBe(false);
   });

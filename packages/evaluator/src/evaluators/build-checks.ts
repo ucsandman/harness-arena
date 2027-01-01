@@ -16,6 +16,10 @@ export interface CheckResult {
   ok: boolean;
   durationMs: number;
   timedOut: boolean;
+  aborted?: boolean;
+  spawnError?: string | null;
+  truncated?: boolean;
+  unavailable?: boolean;
 }
 
 export interface BuildChecksDetails {
@@ -81,19 +85,30 @@ export const buildChecksEvaluator: Evaluator = {
           payload: { commandId, exitCode: outcome.exitCode, durationMs: outcome.durationMs },
           confidence: 'observed',
         });
+        const unavailable =
+          outcome.timedOut ||
+          outcome.aborted ||
+          outcome.spawnError !== null ||
+          outcome.exitCode === null ||
+          outcome.truncated;
         checks.push({
           kind: planEntry.kind,
           command: planEntry.command,
           exitCode: outcome.exitCode,
-          ok: outcome.exitCode === 0,
+          ok: !unavailable && outcome.exitCode === 0,
           durationMs: outcome.durationMs,
           timedOut: outcome.timedOut,
+          aborted: outcome.aborted,
+          spawnError: outcome.spawnError ? 'command could not start' : null,
+          truncated: outcome.truncated,
+          unavailable,
         });
       }
 
       const ok = checks.filter((c) => c.ok).length;
       const details: BuildChecksDetails = { checks, ok, total: checks.length };
-      const failedKinds = checks.filter((c) => !c.ok).map((c) => c.kind);
+      const unavailable = checks.filter((c) => c.unavailable).length;
+      const failedKinds = checks.filter((c) => !c.ok && !c.unavailable).map((c) => c.kind);
 
       results.push(
         makeResult(
@@ -101,12 +116,14 @@ export const buildChecksEvaluator: Evaluator = {
             evaluatorId: BUILD_CHECKS_ID,
             kind: 'deterministic',
             side,
-            status: ok === checks.length ? 'passed' : 'failed',
-            score: checks.length ? ok / checks.length : null,
+            status: unavailable > 0 ? 'error' : ok === checks.length ? 'passed' : 'failed',
+            score: unavailable === 0 && checks.length ? ok / checks.length : null,
             summary:
-              ok === checks.length
-                ? `${ok}/${checks.length} checks passed`
-                : `${ok}/${checks.length} checks passed; failed: ${[...new Set(failedKinds)].join(', ')}`,
+              unavailable > 0
+                ? `${unavailable}/${checks.length} checks unavailable; build correctness not determined`
+                : ok === checks.length
+                  ? `${ok}/${checks.length} checks passed`
+                  : `${ok}/${checks.length} checks passed; failed: ${[...new Set(failedKinds)].join(', ')}`,
             details,
           },
           startedAt,

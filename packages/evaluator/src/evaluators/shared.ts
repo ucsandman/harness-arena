@@ -19,7 +19,9 @@ export interface ShellOutcome {
   output: string;
   durationMs: number;
   timedOut: boolean;
+  aborted: boolean;
   spawnError: string | null;
+  truncated: boolean;
 }
 
 /** Runs one user-authored shell line (see the note on `shellInvocation`) and captures its output. */
@@ -38,29 +40,42 @@ export async function runShellCommand(opts: {
   const base: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) if (typeof value === 'string') base[key] = value;
 
-  const result = await opts.runner.run({
-    command: invocation.command,
-    args: invocation.args,
-    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
-    cwd: opts.cwd,
-    env: { ...base, ...(opts.env ?? {}) },
-    stdin: null,
-    signal: opts.signal ?? fallback.signal,
-    timeoutMs: opts.timeoutMs,
-    maxOutputBytes: PROCESS_OUTPUT_CAP_BYTES,
-    onStdoutLine: (line) => collector.push(line),
-    onStderrLine: (line) => collector.push(line),
-  });
+  const result = await opts.runner
+    .run({
+      command: invocation.command,
+      args: invocation.args,
+      windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+      cwd: opts.cwd,
+      env: { ...base, ...(opts.env ?? {}) },
+      stdin: null,
+      signal: opts.signal ?? fallback.signal,
+      timeoutMs: opts.timeoutMs,
+      maxOutputBytes: PROCESS_OUTPUT_CAP_BYTES,
+      onStdoutLine: (line) => collector.push(line),
+      onStderrLine: (line) => collector.push(line),
+    })
+    .catch((err: unknown) => ({
+      exitCode: null,
+      timedOut: false,
+      aborted: false,
+      truncated: false,
+      durationMs: Date.now() - startedAt,
+      spawnError: err instanceof Error ? err.message : String(err),
+    }));
 
   if (result.spawnError) collector.push(`[arena] command could not start: ${result.spawnError}`);
   if (result.timedOut) collector.push(`[arena] command timed out after ${opts.timeoutMs} ms`);
+  if (result.aborted) collector.push('[arena] command was aborted');
+  if (result.truncated) collector.push('[arena] command exceeded the process output limit');
 
   return {
     exitCode: result.exitCode,
     output: collector.text(),
     durationMs: result.durationMs > 0 ? result.durationMs : Date.now() - startedAt,
     timedOut: result.timedOut,
+    aborted: result.aborted,
     spawnError: result.spawnError,
+    truncated: result.truncated,
   };
 }
 

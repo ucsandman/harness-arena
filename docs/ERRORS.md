@@ -2,6 +2,18 @@
 
 One line per break; a full entry when the fix took more than one attempt. Newest first.
 
+## 2026-12-31 Completion ties inflated experiment pass rates
+
+The battle verdict correctly withheld an efficiency win, but three consumers counted a tied stage
+as a pass. Check both treatment orders through the shared classifier and the rendered summary.
+For packaged CLI tests, set an explicit project-local npm prefix before installing the archive.
+
+## 2026-12-31 Interrupted checks could decide a battle
+
+The evaluator suite passed while partial test output could still name a winner. Replay interruptions
+with a plausible summary and exit code in both competitor orders, and check the verdict and efficiency
+breakdown alongside a completed failure. Run the workspace typecheck too, since it includes test files.
+
 ## 2026-09-20 Wave 2 sat unverified after a restart
 
 - **Symptom:** commit 12803c0 was pushed with "unverified" in the message; the web build failed on the next session.

@@ -59,18 +59,38 @@ prints one back (from disk when this machine ran it, from the server otherwise).
 
 ## How the summary is computed
 
-Every number below comes from one pure function over the battle records
-(`computeExperimentSummary`), so the CLI, the MCP server and the web app cannot disagree.
+The CLI and server use `computeExperimentSummary` when they compute a new summary. A battle's
+winner and each side's correctness answer different questions. Finishing a run proves completion.
+A pass requires evidence from the checks themselves.
 
-**Correctness.** A side is _correct_ on a battle when it passed every correctness gate that actually
-ran. The gates are the verdict's own stages: `completion`, `tests`, `regressions`, `assertions`,
-`build`. A stage whose result names the other side means this side failed that gate; a stage that
-could not run (`n/a`) proves nothing and is ignored; a battle where no gate ran at all is left out of
-the correctness sample entirely. The rate carries a Wilson interval, which stays honest on small
-samples instead of collapsing to a point.
+| Outcome          | How to read it                                                                                                           |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Verified win     | Completed evidence separates the sides. A win on efficiency requires both sides to pass.                                 |
+| Genuine tie      | Both sides completed comparable checks and passed. Neither won on efficiency.                                            |
+| Both failing     | Both sides have observed failures. Each contributes zero successes to the paired sample.                                 |
+| Unequal coverage | Different test coverage or check plans cannot establish equal correctness. Exclude the pair from the pass rates.         |
+| Inconclusive     | Missing, interrupted, skipped or incompatible evidence leaves correctness unknown. Exclude the pair from the pass rates. |
 
-Efficiency is deliberately not part of correctness. Spending fewer tokens on a wrong answer is not an
-improvement; efficiency only breaks a tie between equally correct sides (see [VERDICTS.md](VERDICTS.md)).
+A completed check can still decide a battle when another check is unavailable. Winning more
+assertions can decide a battle even if neither side passed every assertion. The paired correctness
+rates and category rates use only battles where both results are known. Their Wilson intervals use
+that same sample. With no such battles, the rate and delta are unavailable.
+
+For example, one passing tie, one battle where both failed, and one interrupted comparison give
+each side **1 pass in 2**. All three runs may still supply paired timing measurements. A cost or
+time difference alone cannot establish a correctness improvement.
+
+### Historical records
+
+Saving a new summary leaves existing battle records, stored summaries and ratings untouched.
+Older summaries can contain passes inferred from tied verdict rows. A tie alone cannot distinguish
+two successes from two failures or missing results. For older completed battles with no evaluation
+report and no configured checks, an explicit side named by a tests or build result remains usable
+as a legacy comparison. The omitted check details cannot be independently verified. A recorded
+winner by itself supplies no pass evidence. Use the original records when recomputing a summary.
+
+The battle report and ratings keep the recorded outcome. Harness profiles, badges and benchmark
+pass rates use the evidence check. See [VERDICTS.md](VERDICTS.md) for the battle decision order.
 
 **Comparable battles.** A battle is _comparable_ when both sides completed their run, so their
 metrics describe the same work. `battles` counts everything that reached a verdict; `comparable` is

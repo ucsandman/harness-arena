@@ -11,6 +11,7 @@ export interface AssertionCheck {
   type: Assertion['type'];
   label: string;
   passed: boolean;
+  unavailable?: boolean;
   detail: string;
 }
 
@@ -19,6 +20,7 @@ export interface AssertionsDetails {
   passed: number;
   failed: number;
   total: number;
+  unavailable?: number;
 }
 
 export function describeAssertion(assertion: Assertion): string {
@@ -46,8 +48,9 @@ export function describeAssertion(assertion: Assertion): string {
 async function readIfPresent(absolute: string): Promise<string | null> {
   try {
     return await fs.readFile(absolute, 'utf8');
-  } catch {
-    return null;
+  } catch (err) {
+    if (isMissingFile(err)) return null;
+    throw err;
   }
 }
 
@@ -55,9 +58,15 @@ async function exists(absolute: string): Promise<boolean> {
   try {
     await fs.stat(absolute);
     return true;
-  } catch {
-    return false;
+  } catch (err) {
+    if (isMissingFile(err)) return false;
+    throw err;
   }
+}
+
+function isMissingFile(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
 }
 
 function compilePattern(pattern: string, flags: string | undefined): RegExp | null {
@@ -68,19 +77,36 @@ function compilePattern(pattern: string, flags: string | undefined): RegExp | nu
   }
 }
 
-/** Evaluates one assertion. Never throws: a broken assertion definition fails with a reason. */
+/** Evaluates one assertion. An unavailable check is distinct from an observed correctness failure. */
 export async function checkAssertion(
   assertion: Assertion,
   ctx: EvaluationContext,
   sideCtx: SideContext,
-): Promise<{ passed: boolean; detail: string }> {
+): Promise<{ passed: boolean; detail: string; unavailable?: boolean }> {
+  try {
+    return await checkAssertionValue(assertion, ctx, sideCtx);
+  } catch {
+    return { passed: false, unavailable: true, detail: 'assertion could not be checked' };
+  }
+}
+
+async function checkAssertionValue(
+  assertion: Assertion,
+  ctx: EvaluationContext,
+  sideCtx: SideContext,
+): Promise<{ passed: boolean; detail: string; unavailable?: boolean }> {
   switch (assertion.type) {
     case 'file-exists':
     case 'file-missing':
     case 'file-contains':
     case 'file-not-contains': {
       const absolute = resolveInWorkspace(sideCtx.workspace, assertion.path);
-      if (!absolute) return { passed: false, detail: `path escapes the workspace: ${assertion.path}` };
+      if (!absolute)
+        return {
+          passed: false,
+          unavailable: true,
+          detail: `path escapes the workspace: ${assertion.path}`,
+        };
       if (assertion.type === 'file-exists') {
         const found = await exists(absolute);
         return { passed: found, detail: found ? 'file exists' : 'file not found' };
@@ -91,7 +117,11 @@ export async function checkAssertion(
       }
       const regex = compilePattern(assertion.pattern, assertion.flags);
       if (!regex)
-        return { passed: false, detail: `invalid pattern: /${assertion.pattern}/${assertion.flags ?? ''}` };
+        return {
+          passed: false,
+          unavailable: true,
+          detail: `invalid pattern: /${assertion.pattern}/${assertion.flags ?? ''}`,
+        };
       const content = await readIfPresent(absolute);
       if (content === null) {
         return assertion.type === 'file-contains'
@@ -114,6 +144,15 @@ export async function checkAssertion(
       });
       const passed = outcome.exitCode === assertion.expectExitCode;
       const seen = outcome.exitCode === null ? 'no exit code' : `exit ${outcome.exitCode}`;
+      if (
+        outcome.timedOut ||
+        outcome.aborted ||
+        outcome.spawnError !== null ||
+        outcome.exitCode === null ||
+        outcome.truncated
+      ) {
+        return { passed: false, unavailable: true, detail: `command unavailable (${seen})` };
+      }
       return { passed, detail: `${seen} (expected ${assertion.expectExitCode})` };
     }
     case 'diff-touches':
@@ -150,21 +189,26 @@ async function checkSide(ctx: EvaluationContext, side: Side): Promise<EvaluatorR
       type: assertion.type,
       label: describeAssertion(assertion),
       passed: outcome.passed,
+      ...(outcome.unavailable ? { unavailable: true } : {}),
       detail: outcome.detail,
     });
   }
 
   const passed = checks.filter((c) => c.passed).length;
-  const details: AssertionsDetails = { checks, passed, failed: checks.length - passed, total: checks.length };
+  const unavailable = checks.filter((c) => c.unavailable).length;
+  const failed = checks.filter((c) => !c.passed && !c.unavailable).length;
+  const details: AssertionsDetails = { checks, passed, failed, total: checks.length, unavailable };
 
   return makeResult(
     {
       evaluatorId: ASSERTIONS_ID,
       kind: 'deterministic',
       side,
-      status: passed === checks.length ? 'passed' : 'failed',
-      score: checks.length ? passed / checks.length : null,
-      summary: `${passed}/${checks.length} assertions passed`,
+      status: unavailable ? 'error' : passed === checks.length ? 'passed' : 'failed',
+      score: !unavailable && checks.length ? passed / checks.length : null,
+      summary: unavailable
+        ? `${unavailable}/${checks.length} assertions unavailable; ${passed} passed, ${failed} failed`
+        : `${passed}/${checks.length} assertions passed`,
       details,
     },
     startedAt,

@@ -126,6 +126,69 @@ describe('decideVerdict / tests with missing evidence', () => {
   });
 });
 
+describe('decideVerdict / incomplete build and assertion evidence', () => {
+  it('does not declare a build winner against an evaluator error', () => {
+    const missing: EvaluatorResult = {
+      ...buildResult('b', 0, 0),
+      status: 'error',
+      score: null,
+      details: undefined,
+    };
+    for (const [a, b] of [
+      [buildResult('a', 2, 2), missing],
+      [{ ...missing, side: 'a' as const }, buildResult('b', 2, 2)],
+    ] as const) {
+      expect(decideVerdict(makeReport([a, b]), sides())).toMatchObject({
+        winner: 'inconclusive',
+        decisiveFactors: [],
+      });
+    }
+  });
+
+  it('does not decide assertions by counting an error or incomplete list as zero', () => {
+    const error: EvaluatorResult = {
+      ...assertionsResult('b', 0, 0),
+      status: 'error',
+      score: null,
+      details: undefined,
+    };
+    for (const unavailable of [error, assertionsResult('b', 1, 1)]) {
+      expect(decideVerdict(makeReport([assertionsResult('a', 3, 3), unavailable]), sides())).toMatchObject({
+        winner: 'inconclusive',
+        decisiveFactors: [],
+      });
+    }
+  });
+
+  it('does not use efficiency when a configured evaluator errors before either side completes', () => {
+    const error: EvaluatorResult = {
+      ...buildResult('b', 0, 0),
+      side: null,
+      status: 'error',
+      score: null,
+      details: undefined,
+    };
+    const verdict = decideVerdict(efficiencyReport([allTestsPass('a'), allTestsPass('b'), error]), sides());
+    expect(verdict).toMatchObject({ winner: 'tie', decisiveFactors: [] });
+    expect(verdict.breakdown.at(-1)).toMatchObject({ factor: 'efficiency', result: 'n/a' });
+  });
+
+  it('does not use efficiency to replace missing configured build evidence', () => {
+    const missing: EvaluatorResult = {
+      ...buildResult('b', 0, 0),
+      status: 'error',
+      score: null,
+      details: undefined,
+    };
+    const verdict = decideVerdict(
+      efficiencyReport([allTestsPass('a'), allTestsPass('b'), buildResult('a', 2, 2), missing]),
+      sides(),
+    );
+    expect(verdict).toMatchObject({ winner: 'tie', decisiveFactors: [] });
+    expect(verdict.breakdown.at(-1)).toMatchObject({ factor: 'efficiency', result: 'n/a' });
+  });
+});
+
 describe('decideVerdict / assertions and build', () => {
   it('more satisfied assertions wins', () => {
     const report = makeReport([
@@ -151,6 +214,224 @@ describe('decideVerdict / assertions and build', () => {
     const verdict = decideVerdict(report, sides());
     expect(verdict).toMatchObject({ winner: 'a', confidence: 0.6, decisiveFactors: ['build'] });
     expect(verdict.reasons[0]).toContain('failed lint');
+  });
+});
+
+describe('decideVerdict / complete receipts', () => {
+  const withDetails = (result: EvaluatorResult, patch: Record<string, unknown>): EvaluatorResult => ({
+    ...result,
+    details: { ...(result.details as Record<string, unknown>), ...patch },
+  });
+
+  for (const unavailableSide of ['a', 'b'] as const) {
+    const completeSide = unavailableSide === 'a' ? 'b' : 'a';
+
+    it(`does not turn side ${unavailableSide}'s partial test counts into a loss or regression`, () => {
+      const partial = testsResult(
+        unavailableSide,
+        { passed: 2, failed: 1, total: 3, regressions: 1, exitCode: null },
+        'failed',
+      );
+      const verdict = decideVerdict(efficiencyReport([allTestsPass(completeSide), partial]), sides());
+      expect(verdict).toMatchObject({ winner: 'tie', decisiveFactors: [] });
+      expect(verdict.breakdown.at(-1)).toMatchObject({ factor: 'efficiency', result: 'n/a' });
+      expect(verdict.reasons.join(' ')).not.toContain('both suites passed');
+    });
+
+    for (const interrupted of [
+      { timedOut: true, exitCode: 1 },
+      { aborted: true, exitCode: 1 },
+      { unavailable: true, exitCode: 1 },
+      { exitCode: null },
+    ]) {
+      it(`does not decide side ${unavailableSide}'s build from interrupted check ${JSON.stringify(interrupted)}`, () => {
+        const unavailable = withDetails(buildResult(unavailableSide, 0, 1), {
+          checks: [{ kind: 'build', command: 'check 0', ok: false, ...interrupted }],
+        });
+        const verdict = decideVerdict(makeReport([buildResult(completeSide, 1, 1), unavailable]), sides());
+        expect(verdict).toMatchObject({ winner: 'inconclusive', decisiveFactors: [] });
+        const withTests = decideVerdict(
+          efficiencyReport([
+            allTestsPass('a'),
+            allTestsPass('b'),
+            buildResult(completeSide, 1, 1),
+            unavailable,
+          ]),
+          sides(),
+        );
+        expect(withTests).toMatchObject({ winner: 'tie', decisiveFactors: [] });
+        expect(withTests.efficiency?.winner).toBe('n/a');
+      });
+    }
+
+    it(`rejects side ${unavailableSide}'s partial assertion receipts despite matching totals`, () => {
+      const incomplete = withDetails(assertionsResult(unavailableSide, 1, 2), {
+        checks: [{ index: 0, label: 'first', passed: true, detail: '' }],
+      });
+      expect(
+        decideVerdict(makeReport([assertionsResult(completeSide, 2, 2), incomplete]), sides()),
+      ).toMatchObject({ winner: 'inconclusive', decisiveFactors: [] });
+    });
+
+    it(`rejects side ${unavailableSide}'s partial build receipts despite matching totals`, () => {
+      const incomplete = withDetails(buildResult(unavailableSide, 1, 2), {
+        checks: [{ kind: 'build', command: 'check 0', ok: true, exitCode: 0 }],
+      });
+      expect(decideVerdict(makeReport([buildResult(completeSide, 2, 2), incomplete]), sides())).toMatchObject(
+        { winner: 'inconclusive', decisiveFactors: [] },
+      );
+    });
+
+    for (const check of [
+      { index: 0, passed: false, unavailable: true },
+      { index: 0, passed: 'false' },
+      { index: 1, passed: false },
+    ]) {
+      it(`rejects side ${unavailableSide}'s invalid assertion receipt ${JSON.stringify(check)}`, () => {
+        const incomplete = withDetails(assertionsResult(unavailableSide, 0, 1), { checks: [check] });
+        expect(
+          decideVerdict(makeReport([assertionsResult(completeSide, 1, 1), incomplete]), sides()),
+        ).toMatchObject({ winner: 'inconclusive', decisiveFactors: [] });
+      });
+    }
+
+    it(`rejects side ${unavailableSide}'s contradictory or mismatched check receipts`, () => {
+      const mismatched = withDetails(buildResult(unavailableSide, 0, 1), {
+        checks: [{ kind: 'lint', command: 'different check', ok: false, exitCode: 1 }],
+      });
+      const contradictory = { ...buildResult(unavailableSide, 0, 1), status: 'passed' as const };
+      for (const result of [mismatched, contradictory]) {
+        expect(
+          decideVerdict(efficiencyReport([buildResult(completeSide, 1, 1), result]), sides()),
+        ).toMatchObject({ winner: 'inconclusive', decisiveFactors: [] });
+      }
+      for (const checks of [
+        [{ index: 0, label: 'different assertion', passed: false }],
+        [
+          { index: 0, passed: true },
+          { index: 0, passed: false },
+        ],
+      ]) {
+        const invalid = withDetails(assertionsResult(unavailableSide, 0, checks.length), { checks });
+        expect(
+          decideVerdict(
+            makeReport([assertionsResult(completeSide, checks.length, checks.length), invalid]),
+            sides(),
+          ),
+        ).toMatchObject({ winner: 'inconclusive', decisiveFactors: [] });
+      }
+    });
+
+    it(`keeps a completed failure for side ${unavailableSide} decisive despite unequal test counts`, () => {
+      const failed = testsResult(
+        unavailableSide,
+        { passed: 8, failed: 1, total: 9, regressions: 1, exitCode: 1 },
+        'failed',
+      );
+      expect(decideVerdict(efficiencyReport([allTestsPass(completeSide), failed]), sides())).toMatchObject({
+        winner: completeSide,
+        decisiveFactors: ['tests'],
+      });
+    });
+  }
+
+  it('does not treat both completed failures as proof that both sides passed', () => {
+    const failures: EvaluatorResult[][] = [
+      ['a', 'b'].map((side) =>
+        testsResult(side as Side, { passed: 2, failed: 2, total: 4, regressions: 0, exitCode: 1 }, 'failed'),
+      ),
+      [assertionsResult('a', 1, 2), assertionsResult('b', 1, 2)],
+      [buildResult('a', 0, 1), buildResult('b', 0, 1)],
+    ];
+    for (const results of failures) {
+      const verdict = decideVerdict(efficiencyReport(results), sides());
+      expect(verdict).toMatchObject({ winner: 'tie', decisiveFactors: [] });
+      expect(verdict.efficiency?.winner).toBe('n/a');
+      expect(verdict.reasons.join(' ')).not.toContain('passed every correctness check');
+      expect(verdict.breakdown.find((row) => row.factor === 'tests')?.detail).not.toBe('both suites passed');
+    }
+  });
+
+  it('does not break unequal repository-test coverage with efficiency in either order', () => {
+    for (const side of ['a', 'b'] as const) {
+      const more = testsResult(
+        side,
+        { passed: 9, failed: 0, total: 9, regressions: 0, exitCode: 0 },
+        'passed',
+      );
+      const verdict = decideVerdict(
+        efficiencyReport([more, allTestsPass(side === 'a' ? 'b' : 'a')]),
+        sides(),
+      );
+      expect(verdict).toMatchObject({ winner: 'tie', decisiveFactors: [] });
+      expect(verdict.efficiency?.winner).toBe('n/a');
+    }
+  });
+
+  it('does not treat an earlier passing summary as a successful command after a later command fails', () => {
+    for (const side of ['a', 'b'] as const) {
+      const other = side === 'a' ? 'b' : 'a';
+      const summary = testsResult(
+        side,
+        { passed: 4, failed: 0, total: 4, regressions: 0, exitCode: 1 },
+        'failed',
+      );
+      const failed = testsResult(
+        other,
+        { passed: 3, failed: 1, total: 4, regressions: 0, exitCode: 1 },
+        'failed',
+      );
+      expect(decideVerdict(efficiencyReport([summary, failed]), sides())).toMatchObject({
+        winner: 'tie',
+        decisiveFactors: [],
+      });
+    }
+  });
+
+  it('does not mistake equal totals with different skipped coverage for a clean efficiency tie', () => {
+    const skipped = testsResult(
+      'a',
+      { passed: 3, failed: 0, skipped: 1, total: 4, regressions: 0, exitCode: 0 },
+      'passed',
+    );
+    expect(decideVerdict(efficiencyReport([skipped, allTestsPass('b')]), sides())).toMatchObject({
+      winner: 'tie',
+      decisiveFactors: [],
+    });
+  });
+
+  it('does not ignore a factor-level error alongside complete side receipts', () => {
+    for (const results of [
+      [allTestsPass('a'), allTestsPass('b')],
+      [assertionsResult('a', 1, 1), assertionsResult('b', 1, 1)],
+      [buildResult('a', 1, 1), buildResult('b', 1, 1)],
+    ]) {
+      const error: EvaluatorResult = {
+        ...results[0]!,
+        side: null,
+        status: 'error',
+        score: null,
+        details: undefined,
+      };
+      expect(decideVerdict(efficiencyReport([...results, error]), sides())).toMatchObject({
+        winner: 'inconclusive',
+        decisiveFactors: [],
+      });
+    }
+  });
+
+  it('keeps exactly equal efficiency a tie when the minimum advantage is zero', () => {
+    const report = makeReport([allTestsPass('a'), allTestsPass('b')], {
+      comparisons: compareMetrics(
+        metricsWith({ duration_ms: calculated(1000, 'core') }),
+        metricsWith({ duration_ms: calculated(1000, 'core') }),
+      ),
+    });
+    expect(
+      decideVerdict(report, sides(), {
+        efficiency: { weights: { duration_ms: 1, tokens_total: 0, cost_usd: 0 }, minAdvantage: 0 },
+      }),
+    ).toMatchObject({ winner: 'tie', decisiveFactors: [] });
   });
 });
 

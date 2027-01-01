@@ -1,7 +1,7 @@
 import { ImageResponse } from 'next/og';
 import type { ReactElement } from 'react';
 import type { BattleRecord, RunRecord } from '@harness-arena/protocol';
-import { getBattleForViewer } from '@harness-arena/database';
+import { correctnessOf, getBattleForViewer } from '@harness-arena/database';
 import { BRAND } from '@/lib/brand';
 import { db } from '@/lib/db';
 import { formatDurationShort, formatTokens, formatUsd } from '@/lib/format';
@@ -150,7 +150,7 @@ function stat(label: string, value: string): ReactElement {
   );
 }
 
-function sidePanel(color: string, name: string, gatesText: string, run: RunRecord): ReactElement {
+function sidePanel(color: string, name: string, correctness: string, run: RunRecord): ReactElement {
   return (
     <div
       style={{
@@ -169,7 +169,7 @@ function sidePanel(color: string, name: string, gatesText: string, run: RunRecor
         <div style={{ fontSize: 20, fontWeight: 600, color }}>{name}</div>
       </div>
       <div style={{ display: 'flex', gap: '20px' }}>
-        {stat('Gates', gatesText)}
+        {stat('Correctness', correctness)}
         {stat('Tokens', formatTokens(metricNumber(run, 'tokens_total')))}
         {stat('Cost', formatUsd(metricNumber(run, 'cost_usd')))}
         {stat('Time', formatDurationShort(metricNumber(run, 'duration_ms')))}
@@ -178,14 +178,9 @@ function sidePanel(color: string, name: string, gatesText: string, run: RunRecor
   );
 }
 
-/** `4/5 gates`-style correctness tally per side: non-efficiency gates the side won or tied. */
-function gatesText(record: BattleRecord, side: 'a' | 'b'): string {
-  const gates = (record.verdict?.breakdown ?? []).filter(
-    (row) => row.factor !== 'efficiency' && row.result !== 'n/a',
-  );
-  if (gates.length === 0) return 'n/a';
-  const won = gates.filter((row) => row.result === side || row.result === 'tie').length;
-  return `${won}/${gates.length} gates`;
+function correctnessText(record: BattleRecord, side: 'a' | 'b'): string {
+  const result = correctnessOf(record, side);
+  return !result.ran ? 'n/a' : result.passed ? 'Passed' : 'Failed';
 }
 
 function battleCard(record: BattleRecord): ReactElement {
@@ -246,8 +241,8 @@ function battleCard(record: BattleRecord): ReactElement {
       </div>
 
       <div style={{ display: 'flex', gap: '16px' }}>
-        {sidePanel(COLOR.sideA, nameA, gatesText(record, 'a'), a)}
-        {sidePanel(COLOR.sideB, nameB, gatesText(record, 'b'), b)}
+        {sidePanel(COLOR.sideA, nameA, correctnessText(record, 'a'), a)}
+        {sidePanel(COLOR.sideB, nameB, correctnessText(record, 'b'), b)}
       </div>
     </div>
   );

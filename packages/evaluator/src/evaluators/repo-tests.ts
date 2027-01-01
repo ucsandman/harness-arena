@@ -9,6 +9,10 @@ export interface RepoTestsDetails {
   command: string;
   parser: string;
   exitCode: number | null;
+  timedOut?: boolean;
+  aborted?: boolean;
+  spawnError?: string | null;
+  truncated?: boolean;
   passed: number | null;
   failed: number | null;
   skipped: number | null;
@@ -34,20 +38,38 @@ export interface RegressionOutcome {
 
 /**
  * A regression is a test failing now that was not failing before the agent touched the repo. Names are
- * used when either side of the comparison reported any; otherwise the failed-count delta is the best
+ * used when both sides reported a complete list; otherwise the failed-count delta is the best
  * available answer, and the method is recorded so the report can say which one it used.
  */
 export function computeRegressions(baseline: TestOutcome | null, post: TestOutcome): RegressionOutcome {
   if (!baseline) return { count: null, tests: [], method: 'no-baseline' };
-  if (post.failingTests.length || baseline.failingTests.length) {
+  if (unavailableOutcome(baseline) || unavailableOutcome(post))
+    return { count: null, tests: [], method: 'unknown' };
+  const namesComplete = (outcome: TestOutcome) =>
+    outcome.failed !== null && new Set(outcome.failingTests).size === outcome.failed;
+  if (
+    (post.failingTests.length || baseline.failingTests.length) &&
+    namesComplete(post) &&
+    namesComplete(baseline)
+  ) {
     const before = new Set(baseline.failingTests);
-    const tests = post.failingTests.filter((name) => !before.has(name));
+    const tests = [...new Set(post.failingTests)].filter((name) => !before.has(name));
     return { count: tests.length, tests, method: 'names' };
   }
   if (typeof post.failed === 'number' && typeof baseline.failed === 'number') {
     return { count: Math.max(0, post.failed - baseline.failed), tests: [], method: 'counts' };
   }
   return { count: null, tests: [], method: 'unknown' };
+}
+
+function unavailableOutcome(outcome: TestOutcome): boolean {
+  return (
+    outcome.exitCode === null ||
+    outcome.timedOut === true ||
+    outcome.aborted === true ||
+    outcome.spawnError != null ||
+    outcome.truncated === true
+  );
 }
 
 function summarize(outcome: TestOutcome, regressions: RegressionOutcome): string {
@@ -137,10 +159,11 @@ export const repoTestsEvaluator: Evaluator = {
       }
 
       const regressions = computeRegressions(sideCtx.baseline, outcome);
+      const unavailable = unavailableOutcome(outcome);
       const noFailures = outcome.failed === 0 || outcome.failed === null;
       const passedAll = outcome.exitCode === 0 && noFailures;
       const score =
-        outcome.passed !== null && outcome.total !== null && outcome.total > 0
+        !unavailable && outcome.passed !== null && outcome.total !== null && outcome.total > 0
           ? Math.min(1, Math.max(0, outcome.passed / outcome.total))
           : null;
 
@@ -148,6 +171,10 @@ export const repoTestsEvaluator: Evaluator = {
         command: tests.command,
         parser: outcome.parser,
         exitCode: outcome.exitCode,
+        timedOut: outcome.timedOut,
+        aborted: outcome.aborted,
+        spawnError: outcome.spawnError ? 'test command could not start' : null,
+        truncated: outcome.truncated,
         passed: outcome.passed,
         failed: outcome.failed,
         skipped: outcome.skipped,
@@ -180,9 +207,11 @@ export const repoTestsEvaluator: Evaluator = {
             evaluatorId: REPO_TESTS_ID,
             kind: 'deterministic',
             side,
-            status: passedAll ? 'passed' : 'failed',
+            status: unavailable ? 'error' : passedAll ? 'passed' : 'failed',
             score,
-            summary: summarize(outcome, regressions),
+            summary: unavailable
+              ? 'test command unavailable; test correctness not determined'
+              : summarize(outcome, regressions),
             details,
           },
           startedAt,

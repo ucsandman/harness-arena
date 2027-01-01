@@ -21,6 +21,16 @@ function stringArray(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
 }
 
+function unavailable(record: Record<string, unknown>): boolean {
+  return (
+    record.unavailable === true ||
+    record.timedOut === true ||
+    record.aborted === true ||
+    record.truncated === true ||
+    (record.spawnError !== undefined && record.spawnError !== null)
+  );
+}
+
 export interface TestsView {
   side: Side;
   status: EvaluatorResult['status'];
@@ -30,6 +40,7 @@ export interface TestsView {
   regressions: number | null;
   failingTests: string[];
   exitCode: number | null;
+  unavailable: boolean;
 }
 
 export function testsViews(results: readonly EvaluatorResult[]): TestsView[] {
@@ -46,6 +57,7 @@ export function testsViews(results: readonly EvaluatorResult[]): TestsView[] {
       regressions: numOrNull(details.regressions),
       failingTests: stringArray(details.failingTests),
       exitCode: numOrNull(details.exitCode),
+      unavailable: unavailable(details),
     });
   }
   return views;
@@ -61,6 +73,7 @@ export interface AssertionsView {
   passed: number;
   failed: number;
   total: number;
+  complete: boolean;
   checks: Array<{ index: number; label: string; passed: boolean; detail: string }>;
 }
 
@@ -71,7 +84,7 @@ export function assertionsViewFor(results: readonly EvaluatorResult[], side: Sid
   const rawChecks = Array.isArray(details.checks) ? details.checks : [];
   const checks = rawChecks.flatMap((entry, i) => {
     const record = asRecord(entry);
-    if (!record) return [];
+    if (!record || typeof record.passed !== 'boolean' || unavailable(record)) return [];
     return [
       {
         index: numOrNull(record.index) ?? i,
@@ -81,12 +94,26 @@ export function assertionsViewFor(results: readonly EvaluatorResult[], side: Sid
       },
     ];
   });
+  const passed = numOrNull(details.passed) ?? checks.filter((c) => c.passed).length;
+  const failed = numOrNull(details.failed) ?? checks.filter((c) => !c.passed).length;
+  const total = numOrNull(details.total) ?? rawChecks.length;
+  const indexes = new Set(checks.map((check) => check.index));
   return {
     side,
     status: result.status,
-    passed: numOrNull(details.passed) ?? checks.filter((c) => c.passed).length,
-    failed: numOrNull(details.failed) ?? checks.filter((c) => !c.passed).length,
-    total: numOrNull(details.total) ?? checks.length,
+    passed,
+    failed,
+    total,
+    complete:
+      !unavailable(details) &&
+      checks.length === rawChecks.length &&
+      checks.length === total &&
+      indexes.size === total &&
+      checks.every((check) => Number.isInteger(check.index) && check.index >= 0 && check.index < total) &&
+      passed === checks.filter((check) => check.passed).length &&
+      failed === total - passed &&
+      (result.status !== 'passed' || failed === 0) &&
+      (result.status !== 'failed' || failed > 0),
     checks,
   };
 }
@@ -96,6 +123,8 @@ export interface BuildChecksView {
   status: EvaluatorResult['status'];
   ok: number;
   total: number;
+  complete: boolean;
+  checks: Array<{ kind: string; command: string }>;
   failedKinds: string[];
 }
 
@@ -107,14 +136,41 @@ export function buildChecksViewFor(results: readonly EvaluatorResult[], side: Si
   const failedKinds: string[] = [];
   for (const entry of rawChecks) {
     const record = asRecord(entry);
-    if (!record || record.ok === true) continue;
+    if (!record || unavailable(record) || numOrNull(record.exitCode) === null || record.ok === true) continue;
     if (typeof record.kind === 'string') failedKinds.push(record.kind);
   }
+  const ok = numOrNull(details.ok) ?? 0;
+  const total = numOrNull(details.total) ?? rawChecks.length;
+  const complete =
+    !unavailable(details) &&
+    rawChecks.length === total &&
+    rawChecks.every((entry) => {
+      const record = asRecord(entry);
+      return (
+        record !== null &&
+        !unavailable(record) &&
+        numOrNull(record.exitCode) !== null &&
+        typeof record.kind === 'string' &&
+        typeof record.command === 'string' &&
+        typeof record.ok === 'boolean' &&
+        record.ok === (record.exitCode === 0)
+      );
+    }) &&
+    ok === rawChecks.filter((entry) => asRecord(entry)?.ok === true).length &&
+    (result.status !== 'passed' || ok === total) &&
+    (result.status !== 'failed' || ok < total);
   return {
     side,
     status: result.status,
-    ok: numOrNull(details.ok) ?? 0,
-    total: numOrNull(details.total) ?? rawChecks.length,
+    ok,
+    total,
+    complete,
+    checks: rawChecks.flatMap((entry) => {
+      const record = asRecord(entry);
+      return record && typeof record.kind === 'string' && typeof record.command === 'string'
+        ? [{ kind: record.kind, command: record.command }]
+        : [];
+    }),
     failedKinds: [...new Set(failedKinds)],
   };
 }

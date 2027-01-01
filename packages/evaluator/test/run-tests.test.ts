@@ -108,6 +108,56 @@ describe('createOutputCollector', () => {
 });
 
 describe('runTests', () => {
+  it('rejects a summary captured before the process output limit killed execution', async () => {
+    const base = fakeRunner({ exitCode: 0, stdout: ['Tests: 4 passed, 4 total'] });
+    const runner: ProcessRunner = { run: async (opts) => ({ ...(await base.run(opts)), truncated: true }) };
+    const outcome = await runTests({ command: 'npm test', cwd, parser: 'auto', timeoutMs: 1000, runner });
+    expect(outcome).toMatchObject({
+      exitCode: null,
+      passed: null,
+      failed: null,
+      total: null,
+      truncated: true,
+    });
+    expect(outcome.output).toContain('process output limit');
+  });
+
+  it.each([
+    { exitCode: 0, timedOut: true },
+    { exitCode: 1, aborted: true },
+    { exitCode: null, spawnError: 'could not start' },
+  ])('does not expose partial counts from an unavailable command: %j', async (failure) => {
+    const runner = fakeRunner({ ...failure, stdout: ['Tests: 1 failed, 3 passed, 4 total'] });
+    const outcome = await runTests({ command: 'npm test', cwd, parser: 'auto', timeoutMs: 1000, runner });
+    expect(outcome).toMatchObject({
+      exitCode: null,
+      passed: null,
+      failed: null,
+      total: null,
+      failingTests: [],
+    });
+    expect(outcome.output).toContain('1 failed, 3 passed, 4 total');
+    for (const [key, value] of Object.entries(failure)) {
+      if (key !== 'exitCode') expect(outcome).toHaveProperty(key, value);
+    }
+  });
+
+  it('records a rejected process runner as unavailable execution', async () => {
+    const runner: ProcessRunner = {
+      run: async () => {
+        throw new Error('runner failed');
+      },
+    };
+    const outcome = await runTests({ command: 'npm test', cwd, parser: 'auto', timeoutMs: 1000, runner });
+    expect(outcome).toMatchObject({
+      exitCode: null,
+      passed: null,
+      failed: null,
+      spawnError: 'runner failed',
+    });
+    expect(outcome.output).toContain('runner failed');
+  });
+
   it('runs the command through the platform shell and parses the output', async () => {
     const runner = fakeRunner({
       stdout: ['      Tests  1 failed | 3 passed (4)', ' FAIL  test/math.test.ts > adds numbers'],
