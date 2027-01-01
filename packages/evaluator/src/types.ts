@@ -35,6 +35,11 @@ export interface ParsedTestOutput {
 
 export interface TestOutcome {
   exitCode: number | null;
+  /** Interrupted or unstarted executions are unavailable evidence, even if they printed a summary. */
+  timedOut?: boolean;
+  aborted?: boolean;
+  spawnError?: string | null;
+  truncated?: boolean;
   passed: number | null;
   failed: number | null;
   skipped: number | null;

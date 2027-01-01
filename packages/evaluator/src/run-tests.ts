@@ -82,30 +82,50 @@ export async function runTests(opts: RunTestsOptions): Promise<TestOutcome> {
   const fallbackController = new AbortController();
   const startedAt = Date.now();
 
-  const result = await opts.runner.run({
-    command: invocation.command,
-    args: invocation.args,
-    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
-    cwd: opts.cwd,
-    env: processEnv(opts.env),
-    stdin: null,
-    signal: opts.signal ?? fallbackController.signal,
-    timeoutMs: opts.timeoutMs,
-    maxOutputBytes: PROCESS_OUTPUT_CAP_BYTES,
-    onStdoutLine: (line) => collector.push(line),
-    onStderrLine: (line) => collector.push(line),
-  });
+  const result = await opts.runner
+    .run({
+      command: invocation.command,
+      args: invocation.args,
+      windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+      cwd: opts.cwd,
+      env: processEnv(opts.env),
+      stdin: null,
+      signal: opts.signal ?? fallbackController.signal,
+      timeoutMs: opts.timeoutMs,
+      maxOutputBytes: PROCESS_OUTPUT_CAP_BYTES,
+      onStdoutLine: (line) => collector.push(line),
+      onStderrLine: (line) => collector.push(line),
+    })
+    .catch((err: unknown) => ({
+      exitCode: null,
+      timedOut: false,
+      aborted: false,
+      truncated: false,
+      durationMs: Date.now() - startedAt,
+      spawnError: err instanceof Error ? err.message : String(err),
+    }));
 
   if (result.spawnError) collector.push(`[arena] test command could not start: ${result.spawnError}`);
   if (result.timedOut) collector.push(`[arena] test command timed out after ${opts.timeoutMs} ms`);
   if (result.aborted) collector.push('[arena] test command was aborted');
+  if (result.truncated) collector.push('[arena] test command exceeded the process output limit');
 
   const output = collector.text();
-  const parsed = parseTestOutput(output, opts.parser);
+  const unavailable =
+    result.exitCode === null ||
+    result.timedOut ||
+    result.aborted ||
+    result.spawnError !== null ||
+    result.truncated;
+  const parsed = parseTestOutput(unavailable ? '' : output, opts.parser);
   const measured = Date.now() - startedAt;
 
   return {
-    exitCode: result.exitCode,
+    exitCode: unavailable ? null : result.exitCode,
+    timedOut: result.timedOut,
+    aborted: result.aborted,
+    spawnError: result.spawnError,
+    truncated: result.truncated,
     passed: parsed.passed,
     failed: parsed.failed,
     skipped: parsed.skipped,

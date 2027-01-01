@@ -55,6 +55,31 @@ describe('matchesGlob', () => {
 });
 
 describe('checkAssertion', () => {
+  it('rejects a command assertion killed by the process output limit', async () => {
+    const base = fakeRunner({ exitCode: 0 });
+    const { ctx } = makeCtx({
+      runner: { run: async (opts) => ({ ...(await base.run(opts)), truncated: true }) },
+    });
+    const outcome = await checkAssertion(parse({ type: 'command', command: 'npm test' }), ctx, ctx.sides.a);
+    expect(outcome).toMatchObject({ passed: false, unavailable: true });
+  });
+
+  it.each([
+    { exitCode: null },
+    { exitCode: 0, timedOut: true },
+    { exitCode: 0, aborted: true },
+    { exitCode: 0, spawnError: 'runner failed' },
+  ])('marks an unfinished command assertion unavailable: %j', async (failure) => {
+    const { ctx } = makeCtx({ runner: fakeRunner(failure), a: { workspace } });
+    const outcome = await checkAssertion(parse({ type: 'command', command: 'npm test' }), ctx, ctx.sides.a);
+    expect(outcome).toMatchObject({ passed: false, unavailable: true });
+  });
+
+  it('does not treat an unreadable directory as a file without the forbidden pattern', async () => {
+    const outcome = await check({ type: 'file-not-contains', path: 'src', pattern: 'forbidden' });
+    expect(outcome).toMatchObject({ passed: false, unavailable: true });
+  });
+
   it('file-exists passes and fails', async () => {
     await expect(check({ type: 'file-exists', path: 'README.md' })).resolves.toMatchObject({ passed: true });
     await expect(check({ type: 'file-exists', path: 'MISSING.md' })).resolves.toMatchObject({
@@ -180,6 +205,34 @@ describe('checkAssertion', () => {
 });
 
 describe('assertionsEvaluator', () => {
+  it('retains completed checks while marking unavailable commands as evaluator errors', async () => {
+    const spec = makeSpec({
+      evaluation: {
+        assertions: [
+          { type: 'file-exists', path: 'MISSING.md' },
+          { type: 'command', command: 'npm test' },
+        ],
+      },
+    });
+    const { ctx } = makeCtx({
+      spec,
+      runner: fakeRunner({ exitCode: null, aborted: true }),
+      a: { workspace },
+    });
+    const results = await assertionsEvaluator.run(ctx);
+    expect(results[0]).toMatchObject({
+      side: 'a',
+      status: 'error',
+      score: null,
+      details: {
+        passed: 0,
+        failed: 1,
+        total: 2,
+        checks: [{ passed: false }, { passed: false, unavailable: true }],
+      },
+    });
+  });
+
   it('does not apply without assertions and applies with them', () => {
     const { ctx: empty } = makeCtx({});
     expect(assertionsEvaluator.applies(empty)).toBe(false);

@@ -30,6 +30,17 @@ never rewarded (nine passing tests do not beat four passing tests); if added cov
 task assertion. Every verdict carries a `breakdown` row per stage (`a`, `b`, `tie` or `n/a`). A judge
 opinion never overrides any of it.
 
+An interrupted command, an evaluator error, or a missing check leaves that comparison unavailable.
+Output printed before a timeout cannot establish a pass, failure, or regression. A completed command
+can still fail, including when it exits nonzero after printing a passing summary. A command assertion
+uses its configured expected exit code.
+
+Assertions and build checks must cover the same complete plan on both sides. Another completed
+correctness check can still decide the battle. Without comparable results the verdict is
+`inconclusive`. If a comparison remains tied, check its caveats. Failed checks, missing evidence,
+and unequal test coverage all prevent an efficiency win. A tie alone does not establish that both
+sides passed.
+
 ## Test output parsing
 
 `parseTestOutput(output, parser)` reads vitest, jest, pytest, `go test`, `cargo test` and TAP

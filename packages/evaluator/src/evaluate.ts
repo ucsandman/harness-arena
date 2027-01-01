@@ -27,6 +27,29 @@ function unavailableReason(evaluatorId: string, ctx: EvaluationContext): string 
   }
 }
 
+function expectedChecks(evaluatorId: string, ctx: EvaluationContext): number | null {
+  const evaluation = ctx.spec.evaluation;
+  if (evaluatorId === ASSERTIONS_ID) return evaluation.assertions.length;
+  if (evaluatorId === BUILD_CHECKS_ID)
+    return (
+      (evaluation.build?.length ?? 0) + (evaluation.lint?.length ?? 0) + (evaluation.typecheck?.length ?? 0)
+    );
+  if (evaluatorId === REPO_TESTS_ID) return evaluation.tests ? 1 : 0;
+  return null;
+}
+
+function errorResult(evaluator: Evaluator, summary: string, durationMs = 0): EvaluatorResult {
+  return {
+    evaluatorId: evaluator.id,
+    kind: evaluator.kind,
+    side: null,
+    status: 'error',
+    score: null,
+    summary,
+    durationMs,
+  };
+}
+
 /**
  * Runs the applicable evaluators sequentially (they all compete for the same CPU, so overlapping them
  * would distort the durations they measure), collects their results, and pairs the metrics. An
@@ -47,10 +70,17 @@ export async function evaluateBattle(
       const message = err instanceof Error ? err.message : String(err);
       ctx.logger.warn('evaluator applies() threw', { evaluatorId: evaluator.id, message });
       notRun.push({ evaluatorId: evaluator.id, reason: `applies() failed: ${message}` });
+      results.push(errorResult(evaluator, `applies() failed: ${message}`));
       continue;
     }
     if (!applicable) {
-      notRun.push({ evaluatorId: evaluator.id, reason: unavailableReason(evaluator.id, ctx) });
+      const expected = expectedChecks(evaluator.id, ctx);
+      const reason =
+        expected !== null && expected > 0
+          ? 'configured evaluator did not apply'
+          : unavailableReason(evaluator.id, ctx);
+      notRun.push({ evaluatorId: evaluator.id, reason });
+      if (expected !== null && expected > 0) results.push(errorResult(evaluator, reason));
       continue;
     }
 
@@ -67,15 +97,31 @@ export async function evaluateBattle(
       const message = err instanceof Error ? err.message : String(err);
       ctx.logger.error('evaluator failed', { evaluatorId: evaluator.id, message });
       produced = [
-        {
-          evaluatorId: evaluator.id,
-          kind: evaluator.kind,
-          side: null,
-          status: 'error',
-          score: null,
-          summary: `evaluator failed: ${message}`,
-          durationMs: Math.max(0, Date.now() - startedAt),
-        },
+        errorResult(evaluator, `evaluator failed: ${message}`, Math.max(0, Date.now() - startedAt)),
+      ];
+    }
+    const expected = expectedChecks(evaluator.id, ctx);
+    const truncated =
+      expected !== null &&
+      expected > 0 &&
+      evaluator.id !== REPO_TESTS_ID &&
+      produced.some((result) => {
+        if (result.status !== 'passed' && result.status !== 'failed') return false;
+        const details = result.details as { total?: unknown; checks?: unknown } | null | undefined;
+        return (
+          details?.total !== expected || !Array.isArray(details.checks) || details.checks.length !== expected
+        );
+      });
+    const missingSide =
+      !produced.some((result) => result.side === null && result.status === 'error') &&
+      (['a', 'b'] as const).some((side) => !produced.some((result) => result.side === side));
+    if (expected !== null && expected > 0 && (missingSide || truncated)) {
+      produced = [
+        errorResult(
+          evaluator,
+          `evaluator produced incomplete results (expected ${expected} configured check(s))`,
+          Math.max(0, Date.now() - startedAt),
+        ),
       ];
     }
     results.push(...produced);

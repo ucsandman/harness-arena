@@ -16,6 +16,9 @@ export interface CheckResult {
   ok: boolean;
   durationMs: number;
   timedOut: boolean;
+  aborted?: boolean;
+  spawnError?: string | null;
+  truncated?: boolean;
   unavailable?: boolean;
 }
 
@@ -83,7 +86,11 @@ export const buildChecksEvaluator: Evaluator = {
           confidence: 'observed',
         });
         const unavailable =
-          outcome.timedOut || outcome.aborted || outcome.spawnError !== null || outcome.exitCode === null;
+          outcome.timedOut ||
+          outcome.aborted ||
+          outcome.spawnError !== null ||
+          outcome.exitCode === null ||
+          outcome.truncated;
         checks.push({
           kind: planEntry.kind,
           command: planEntry.command,
@@ -91,6 +98,9 @@ export const buildChecksEvaluator: Evaluator = {
           ok: !unavailable && outcome.exitCode === 0,
           durationMs: outcome.durationMs,
           timedOut: outcome.timedOut,
+          aborted: outcome.aborted,
+          spawnError: outcome.spawnError ? 'command could not start' : null,
+          truncated: outcome.truncated,
           unavailable,
         });
       }
