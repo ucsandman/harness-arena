@@ -280,7 +280,11 @@ function decideDeterministic(
   const aTests = testsViewFor(results, 'a');
   const bTests = testsViewFor(results, 'b');
   const bothTests = testsRan(aTests) && testsRan(bTests);
-  const testEvidenceCaveats: string[] = [];
+  const evidenceCaveats: string[] = [];
+  const evaluatorErrored = (id: string) => results.some((r) => r.evaluatorId === id && r.status === 'error');
+  if (!bothTests && (aTests !== null || bTests !== null || evaluatorErrored('repo-tests'))) {
+    evidenceCaveats.push('Repository test evidence was unavailable for at least one side.');
+  }
   if (bothTests && aTests && bTests) {
     const bothCounts = testCountsKnown(aTests) && testCountsKnown(bTests);
     for (const side of ['a', 'b'] as const) {
@@ -327,15 +331,15 @@ function decideDeterministic(
       if (testCountsKnown(view)) continue;
       if (!testCountsKnown(counterpart) && view.exitCode !== null) continue;
       const exitText = view.exitCode === null ? 'and no exit code' : `exit ${view.exitCode}`;
-      testEvidenceCaveats.push(
+      evidenceCaveats.push(
         `Side ${label(view.side)}'s repository tests reported no pass/fail counts (${exitText}), so they ` +
           'are not evidence of failure; the repository tests did not decide this battle.',
       );
     }
     row(
       'tests',
-      testEvidenceCaveats.length ? 'n/a' : 'tie',
-      testEvidenceCaveats.length ? 'one side produced no usable test evidence' : 'both suites passed',
+      evidenceCaveats.length ? 'n/a' : 'tie',
+      evidenceCaveats.length ? 'one side produced no usable test evidence' : 'both suites passed',
     );
 
     const aReg = aTests.regressions;
@@ -348,7 +352,7 @@ function decideDeterministic(
           method: 'deterministic',
           decisiveFactors: ['regressions'],
           reasons: [`Side A introduced ${aReg} regression(s); side B introduced none.`],
-          caveats: [...testEvidenceCaveats],
+          caveats: [...evidenceCaveats],
           breakdown,
           efficiency,
         };
@@ -360,7 +364,7 @@ function decideDeterministic(
           method: 'deterministic',
           decisiveFactors: ['regressions'],
           reasons: [`Side B introduced ${bReg} regression(s); side A introduced none.`],
-          caveats: [...testEvidenceCaveats],
+          caveats: [...evidenceCaveats],
           breakdown,
           efficiency,
         };
@@ -381,7 +385,16 @@ function decideDeterministic(
   // 3. Assertions.
   const aAssert = assertionsViewFor(results, 'a');
   const bAssert = assertionsViewFor(results, 'b');
-  const bothAssert = aAssert !== null && bAssert !== null && aAssert.total > 0;
+  const bothAssert =
+    aAssert !== null &&
+    bAssert !== null &&
+    (aAssert.status === 'passed' || aAssert.status === 'failed') &&
+    (bAssert.status === 'passed' || bAssert.status === 'failed') &&
+    aAssert.total > 0 &&
+    aAssert.total === bAssert.total;
+  if (!bothAssert && (aAssert !== null || bAssert !== null || evaluatorErrored('assertions'))) {
+    evidenceCaveats.push('Task assertion evidence was unavailable or incomplete for at least one side.');
+  }
   if (bothAssert && aAssert && bAssert && aAssert.passed !== bAssert.passed) {
     const winner: Side = aAssert.passed > bAssert.passed ? 'a' : 'b';
     const winnerView = winner === 'a' ? aAssert : bAssert;
@@ -399,7 +412,7 @@ function decideDeterministic(
         `Side ${label(winner)} satisfied ${winnerView.passed}/${winnerView.total} task assertions, ` +
           `side ${label(other(winner))} satisfied ${loserView.passed}/${loserView.total}.`,
       ],
-      caveats: [...testEvidenceCaveats],
+      caveats: [...evidenceCaveats],
       breakdown,
       efficiency,
     };
@@ -416,7 +429,15 @@ function decideDeterministic(
   const aBuild = buildChecksViewFor(results, 'a');
   const bBuild = buildChecksViewFor(results, 'b');
   const bothBuild =
-    aBuild !== null && bBuild !== null && aBuild.status !== 'skipped' && bBuild.status !== 'skipped';
+    aBuild !== null &&
+    bBuild !== null &&
+    (aBuild.status === 'passed' || aBuild.status === 'failed') &&
+    (bBuild.status === 'passed' || bBuild.status === 'failed') &&
+    aBuild.total > 0 &&
+    aBuild.total === bBuild.total;
+  if (!bothBuild && (aBuild !== null || bBuild !== null || evaluatorErrored('build-checks'))) {
+    evidenceCaveats.push('Build-check evidence was unavailable or incomplete for at least one side.');
+  }
   if (bothBuild && aBuild && bBuild) {
     const aOk = aBuild.status === 'passed';
     const bOk = bBuild.status === 'passed';
@@ -432,7 +453,7 @@ function decideDeterministic(
         reasons: [
           `Side ${label(winner)} passed every build check; side ${label(other(winner))} failed ${failed}.`,
         ],
-        caveats: [...testEvidenceCaveats],
+        caveats: [...evidenceCaveats],
         breakdown,
         efficiency,
       };
@@ -453,6 +474,7 @@ function decideDeterministic(
       decisiveFactors: [],
       reasons: ['No deterministic evaluator produced a result for both sides.'],
       caveats: [
+        ...evidenceCaveats,
         'Add evaluation.tests (a test command) or evaluation.assertions to this battle to get a deterministic winner.',
       ],
       breakdown,
@@ -460,9 +482,9 @@ function decideDeterministic(
     };
   }
 
-  // 6. Efficiency breaks a clean tie, never a dirty one: a side whose test evidence is missing has not
+  // 6. Efficiency breaks a clean tie, never a dirty one: a side whose correctness evidence is missing has not
   // proven it is equally correct, so efficiency stays a caveat for that battle.
-  if (testEvidenceCaveats.length === 0) {
+  if (evidenceCaveats.length === 0) {
     const tieBreak = efficiencyTieBreak(report.comparisons, config);
     row('efficiency', tieBreak.winner, tieBreak.detail);
     if (tieBreak.winner === 'a' || tieBreak.winner === 'b') {
@@ -488,13 +510,13 @@ function decideDeterministic(
       efficiency: tieBreak.efficiency,
     };
   }
-  row('efficiency', 'n/a', 'not consulted: one side produced no usable test evidence');
+  row('efficiency', 'n/a', 'not consulted: one side produced incomplete correctness evidence');
   return {
     winner: 'tie',
     method: 'deterministic',
     decisiveFactors: [],
     reasons: ['No deterministic check separated the sides on evidence both sides produced.'],
-    caveats: [...testEvidenceCaveats],
+    caveats: [...evidenceCaveats],
     breakdown,
     efficiency,
   };

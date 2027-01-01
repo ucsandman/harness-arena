@@ -19,6 +19,7 @@ export interface ShellOutcome {
   output: string;
   durationMs: number;
   timedOut: boolean;
+  aborted: boolean;
   spawnError: string | null;
 }
 
@@ -60,6 +61,7 @@ export async function runShellCommand(opts: {
     output: collector.text(),
     durationMs: result.durationMs > 0 ? result.durationMs : Date.now() - startedAt,
     timedOut: result.timedOut,
+    aborted: result.aborted,
     spawnError: result.spawnError,
   };
 }

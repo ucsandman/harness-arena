@@ -114,6 +114,27 @@ describe('evaluateBattle', () => {
     ).toBe(true);
   });
 
+  it('does not turn a timed-out or unstarted build check into a correctness failure', async () => {
+    for (const unknown of [
+      { exitCode: null, timedOut: true },
+      { exitCode: null, spawnError: 'could not start' },
+      { exitCode: 0, aborted: true },
+      { exitCode: 0, timedOut: true },
+    ]) {
+      const spec = makeSpec({ evaluation: { build: ['npm run build'] } });
+      const { ctx } = makeCtx({
+        spec,
+        runner: fakeRunner((_call, i) => (i === 0 ? { exitCode: 0 } : unknown)),
+      });
+      const report = await evaluateBattle(ctx);
+      const builds = report.results.filter((r) => r.evaluatorId === 'build-checks');
+      expect(builds).toHaveLength(2);
+      expect(builds[0]).toMatchObject({ side: 'a', status: 'passed' });
+      expect(builds[1]).toMatchObject({ side: 'b', status: 'error', score: null });
+      expect(decideVerdict(report, ctx.sides).winner).toBe('inconclusive');
+    }
+  });
+
   it('compares every protocol metric and builds evidence', async () => {
     const { ctx } = makeCtx({});
     const report = await evaluateBattle(ctx, []);

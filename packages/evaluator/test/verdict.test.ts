@@ -126,6 +126,69 @@ describe('decideVerdict / tests with missing evidence', () => {
   });
 });
 
+describe('decideVerdict / incomplete build and assertion evidence', () => {
+  it('does not declare a build winner against an evaluator error', () => {
+    const missing: EvaluatorResult = {
+      ...buildResult('b', 0, 0),
+      status: 'error',
+      score: null,
+      details: undefined,
+    };
+    for (const [a, b] of [
+      [buildResult('a', 2, 2), missing],
+      [{ ...missing, side: 'a' as const }, buildResult('b', 2, 2)],
+    ]) {
+      expect(decideVerdict(makeReport([a, b]), sides())).toMatchObject({
+        winner: 'inconclusive',
+        decisiveFactors: [],
+      });
+    }
+  });
+
+  it('does not decide assertions by counting an error or incomplete list as zero', () => {
+    const error: EvaluatorResult = {
+      ...assertionsResult('b', 0, 0),
+      status: 'error',
+      score: null,
+      details: undefined,
+    };
+    for (const unavailable of [error, assertionsResult('b', 1, 1)]) {
+      expect(decideVerdict(makeReport([assertionsResult('a', 3, 3), unavailable]), sides())).toMatchObject({
+        winner: 'inconclusive',
+        decisiveFactors: [],
+      });
+    }
+  });
+
+  it('does not use efficiency when a configured evaluator errors before either side completes', () => {
+    const error: EvaluatorResult = {
+      ...buildResult('b', 0, 0),
+      side: null,
+      status: 'error',
+      score: null,
+      details: undefined,
+    };
+    const verdict = decideVerdict(efficiencyReport([allTestsPass('a'), allTestsPass('b'), error]), sides());
+    expect(verdict).toMatchObject({ winner: 'tie', decisiveFactors: [] });
+    expect(verdict.breakdown.at(-1)).toMatchObject({ factor: 'efficiency', result: 'n/a' });
+  });
+
+  it('does not use efficiency to replace missing configured build evidence', () => {
+    const missing: EvaluatorResult = {
+      ...buildResult('b', 0, 0),
+      status: 'error',
+      score: null,
+      details: undefined,
+    };
+    const verdict = decideVerdict(
+      efficiencyReport([allTestsPass('a'), allTestsPass('b'), buildResult('a', 2, 2), missing]),
+      sides(),
+    );
+    expect(verdict).toMatchObject({ winner: 'tie', decisiveFactors: [] });
+    expect(verdict.breakdown.at(-1)).toMatchObject({ factor: 'efficiency', result: 'n/a' });
+  });
+});
+
 describe('decideVerdict / assertions and build', () => {
   it('more satisfied assertions wins', () => {
     const report = makeReport([
