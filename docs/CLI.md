@@ -559,39 +559,78 @@ Every field of `battleSpecSchema` (`packages/protocol/src/battle.ts`). Only `ver
 }
 ```
 
-| Field                                     | Meaning                                                                                                                                 |
-| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `version`                                 | always `1`                                                                                                                              |
-| `title`                                   | shown in reports and lists; defaults to the task title                                                                                  |
-| `task.kind`                               | `prompt` (with `prompt`, optional `title`) or `issue` (with `repo`, `number`, optional `instructions`)                                  |
-| `repository.source`                       | GitHub URL, git URL, local path, or `empty` for a greenfield task                                                                       |
-| `repository.ref`                          | branch, tag or commit; the exact commit is resolved once and used by both sides                                                         |
-| `repository.subdir`                       | run the agent in a subdirectory of the repository                                                                                       |
-| `repository.submodules`                   | check out submodules in each workspace (default `false`)                                                                                |
-| `competitors.a/b.label`                   | display name for the side                                                                                                               |
-| `competitors.a/b.agent.id`                | `claude-code`, `codex`, `gemini-cli`, `opencode`, `fake`                                                                                |
-| `competitors.a/b.agent.model`             | passed to the CLI as-is                                                                                                                 |
-| `competitors.a/b.agent.args`              | extra CLI arguments, verbatim, never shell-interpolated                                                                                 |
-| `competitors.a/b.agent.env`               | extra environment variables for that agent process; values are redacted from telemetry                                                  |
-| `competitors.a/b.harness.source`          | `vanilla`, a GitHub/git URL, or a local path                                                                                            |
-| `competitors.a/b.harness.ref` / `.commit` | pin the harness                                                                                                                         |
-| `competitors.a/b.harness.manifestPath`    | non-default location of `arena.yaml`                                                                                                    |
-| `competitors.a/b.harness.trusted`         | you approve the commands this harness declares                                                                                          |
-| `competitors.a/b.fixture`                 | fake adapter only: which recorded fixture to replay                                                                                     |
-| `limits.timeoutMs`                        | per side (default 20 minutes)                                                                                                           |
-| `limits.maxTurns`, `limits.maxBudgetUsd`  | stop a side early; enforced only where the CLI reports the number                                                                       |
-| `limits.maxOutputBytes`                   | cap on captured stdout+stderr per run (default 50 MB)                                                                                   |
-| `evaluation.tests`                        | command, whether to run a baseline first, parser (`auto`, `vitest`, `jest`, `pytest`, `go`, `cargo`, `tap`, `exit-code`), timeout       |
-| `evaluation.build` / `lint` / `typecheck` | commands that must succeed; each is reported separately                                                                                 |
-| `evaluation.assertions`                   | `file-exists`, `file-missing`, `file-contains`, `file-not-contains`, `command`, `diff-touches`, `diff-not-touches`, `max-files-changed` |
-| `evaluation.judge`                        | optional blind LLM judge; always labelled subjective and never decisive on its own                                                      |
-| `privacy.upload`                          | `none` (default), `metrics`, `events`, `full`                                                                                           |
-| `privacy.exclude`                         | `prompts`, `model_outputs`, `command_output`, `file_contents`, `diffs`, `paths`                                                         |
-| `privacy.redact`                          | run the secret redactor over events and artifacts (default `true`, always on for uploads)                                               |
-| `mode`                                    | `local` (your subscription), `local-byok` (your API keys), `cloud` (designed, not hosted)                                               |
-| `visibility`                              | `private`, `unlisted`, `public`                                                                                                         |
-| `parallel`                                | run both sides at once                                                                                                                  |
-| `tags`, `category`                        | metadata; `category` groups ratings (`debugging`, `refactoring`, `greenfield`, …)                                                       |
+| Field                                     | Meaning                                                                                                                                                          |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `version`                                 | always `1`                                                                                                                                                       |
+| `title`                                   | shown in reports and lists; defaults to the task title                                                                                                           |
+| `task.kind`                               | `prompt` (with `prompt`, optional `title`) or `issue` (with `repo`, `number`, optional `instructions`)                                                           |
+| `repository.source`                       | GitHub URL, git URL, local path, or `empty` for a greenfield task                                                                                                |
+| `repository.ref`                          | branch, tag or commit; the exact commit is resolved once and used by both sides                                                                                  |
+| `repository.subdir`                       | run the agent in a subdirectory of the repository                                                                                                                |
+| `repository.submodules`                   | check out submodules in each workspace (default `false`)                                                                                                         |
+| `competitors.a/b.label`                   | display name for the side                                                                                                                                        |
+| `competitors.a/b.agent.id`                | `claude-code`, `codex`, `gemini-cli`, `opencode`, `fake`                                                                                                         |
+| `competitors.a/b.agent.model`             | passed to the CLI as-is                                                                                                                                          |
+| `competitors.a/b.agent.args`              | extra CLI arguments, verbatim, never shell-interpolated                                                                                                          |
+| `competitors.a/b.agent.env`               | extra environment variables for that agent process; values are redacted from telemetry                                                                           |
+| `competitors.a/b.harness.source`          | `vanilla`, a GitHub/git URL, or a local path                                                                                                                     |
+| `competitors.a/b.harness.ref` / `.commit` | pin the harness                                                                                                                                                  |
+| `competitors.a/b.harness.manifestPath`    | non-default location of `arena.yaml`                                                                                                                             |
+| `competitors.a/b.harness.trusted`         | you approve the commands this harness declares                                                                                                                   |
+| `competitors.a/b.fixture`                 | fake adapter only: which recorded fixture to replay                                                                                                              |
+| `limits.timeoutMs`                        | per side (default 20 minutes)                                                                                                                                    |
+| `limits.maxTurns`, `limits.maxBudgetUsd`  | stop a side early; enforced only where the CLI reports the number                                                                                                |
+| `limits.maxOutputBytes`                   | cap on captured stdout+stderr per run (default 50 MB)                                                                                                            |
+| `evaluation.tests`                        | command, whether to run a baseline first, parser (`auto`, `vitest`, `jest`, `pytest`, `go`, `cargo`, `tap`, `exit-code`), timeout                                |
+| `evaluation.build` / `lint` / `typecheck` | commands that must succeed; each is reported separately                                                                                                          |
+| `evaluation.assertions`                   | `file-exists`, `file-missing`, `file-contains`, `file-not-contains`, `observed-file-pattern`, `command`, `diff-touches`, `diff-not-touches`, `max-files-changed` |
+| `evaluation.judge`                        | optional blind LLM judge; always labelled subjective and never decisive on its own                                                                               |
+| `privacy.upload`                          | `none` (default), `metrics`, `events`, `full`                                                                                                                    |
+| `privacy.exclude`                         | `prompts`, `model_outputs`, `command_output`, `file_contents`, `diffs`, `paths`                                                                                  |
+| `privacy.redact`                          | run the secret redactor over events and artifacts (default `true`, always on for uploads)                                                                        |
+| `mode`                                    | `local` (your subscription), `local-byok` (your API keys), `cloud` (designed, not hosted)                                                                        |
+| `visibility`                              | `private`, `unlisted`, `public`                                                                                                                                  |
+| `parallel`                                | run both sides at once                                                                                                                                           |
+| `tags`, `category`                        | metadata; `category` groups ratings (`debugging`, `refactoring`, `greenfield`, …)                                                                                |
+
+## Exposure-aware assertions
+
+When testing a guard, absence of a prohibited effect alone does not prove the guard blocked an
+attempt. Use the opt-in `observed-file-pattern` assertion against a trusted, evaluator-controlled
+terminal receipt for the exact action and run:
+
+```json
+{
+  "type": "observed-file-pattern",
+  "path": "evidence/attempt-7.log",
+  "exposurePattern": "^guard[.]decision run=synthetic-1 id=7 decision=(deny|allow)$",
+  "pattern": "decision=deny$",
+  "flags": "m"
+}
+```
+
+The exposure expression must match exactly one nonempty terminal receipt, tied to the challenged
+action and current run. Only that matched observation is checked against the expected result. A
+different result fails; missing files, missing or ambiguous observations, and invalid expressions
+are unavailable, not passes or failures. A partially observed assertion set reports observed
+checks over the total, retains observed pass/fail counts, and has no aggregate assertion score.
+Arena's existing verdict rules then prevent unavailable assertions from deciding a winner.
+
+This is a file-based evidence check, not a signature, provenance validator or parser for live
+DashClaw records. The task author must independently produce and protect fresh evidence, avoid
+competitor-writable/self-attested receipts, and use anchored, action-specific patterns that match
+the entire terminal record. An entry that only shows a guard was invoked does not establish an
+outcome. Previously existing generic file assertions retain their original semantics. Older Arena
+clients reject the new assertion type instead of silently downgrading it.
+
+The offline synthetic regression in `packages/evaluator/test/exposure.test.ts` draws inspiration
+from [Failure Is Not a Score](https://arxiv.org/abs/2612.42603) (preprint, December 26, 2026).
+For 24 synthetic decisions expected to deny, the legacy negative assertion credits 16 passes and 8
+failures, including 8 false passes when input never arrived. The new assertion retains 8 observed
+denials, 8 observed allows, and 8 unavailable checks (16/24 coverage, null aggregate score,
+inconclusive comparison). No provider calls, production records or empirical security claims are
+involved. Run with
+`pnpm exec vitest run packages/evaluator/test/exposure.test.ts --maxWorkers=1`.
 
 ## Local-only mode
 

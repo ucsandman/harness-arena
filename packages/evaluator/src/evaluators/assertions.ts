@@ -34,6 +34,8 @@ export function describeAssertion(assertion: Assertion): string {
       return `${assertion.path} matches /${assertion.pattern}/`;
     case 'file-not-contains':
       return `${assertion.path} does not match /${assertion.pattern}/`;
+    case 'observed-file-pattern':
+      return `${assertion.path} observes /${assertion.exposurePattern}/ and matches /${assertion.pattern}/`;
     case 'command':
       return `${assertion.command} exits ${assertion.expectExitCode}`;
     case 'diff-touches':
@@ -99,7 +101,8 @@ async function checkAssertionValue(
     case 'file-exists':
     case 'file-missing':
     case 'file-contains':
-    case 'file-not-contains': {
+    case 'file-not-contains':
+    case 'observed-file-pattern': {
       const absolute = resolveInWorkspace(sideCtx.workspace, assertion.path);
       if (!absolute)
         return {
@@ -123,6 +126,24 @@ async function checkAssertionValue(
           detail: `invalid pattern: /${assertion.pattern}/${assertion.flags ?? ''}`,
         };
       const content = await readIfPresent(absolute);
+      if (assertion.type === 'observed-file-pattern') {
+        const evidence = compilePattern(assertion.exposurePattern, `${assertion.flags ?? ''}g`);
+        if (!evidence) return { passed: false, unavailable: true, detail: 'invalid exposure pattern' };
+        if (content === null) return { passed: false, unavailable: true, detail: 'receipt file not found' };
+        // A missing, empty or ambiguous receipt cannot establish exposure. Require one actual
+        // observation, and evaluate the result only inside that same observation.
+        const observations = content.matchAll(evidence);
+        const first = observations.next();
+        if (first.done || first.value[0].length === 0 || !observations.next().done)
+          return { passed: false, unavailable: true, detail: 'no unique nonempty exposure receipt' };
+        const found = regex.test(first.value[0]);
+        return {
+          passed: found,
+          detail: found
+            ? 'observed receipt matched expected result'
+            : 'observed receipt contradicted expected result',
+        };
+      }
       if (content === null) {
         return assertion.type === 'file-contains'
           ? { passed: false, detail: 'file not found' }
@@ -207,7 +228,7 @@ async function checkSide(ctx: EvaluationContext, side: Side): Promise<EvaluatorR
       status: unavailable ? 'error' : passed === checks.length ? 'passed' : 'failed',
       score: !unavailable && checks.length ? passed / checks.length : null,
       summary: unavailable
-        ? `${unavailable}/${checks.length} assertions unavailable; ${passed} passed, ${failed} failed`
+        ? `${passed + failed}/${checks.length} assertions observed; ${unavailable} unavailable; ${passed} passed, ${failed} failed`
         : `${passed}/${checks.length} assertions passed`,
       details,
     },
