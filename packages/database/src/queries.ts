@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, gt, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
+import { correctnessOf } from '@harness-arena/evaluator';
 import type {
   ArenaEvent,
   BattleListItem,
@@ -9,7 +10,6 @@ import type {
   MetricValue,
   RatingCategory,
   RunRecord,
-  Verdict,
   Visibility,
 } from '@harness-arena/protocol';
 import {
@@ -1047,12 +1047,11 @@ export interface HarnessCategoryPerformance {
   losses: number;
   ties: number;
   /**
-   * Share of `correctnessBattles` where this harness's side won or tied EVERY correctness gate that
-   * actually ran (completion, tests, regressions, assertions, build). Null when no battle in the
-   * category recorded a verdict breakdown, because a rate over nothing is not a rate.
+   * Share of `correctnessBattles` where this harness's side passed the recorded correctness gates.
+   * Null when no battle has enough evidence to determine correctness for this side.
    */
   correctnessRate: number | null;
-  /** the denominator: decided battles whose verdict ran at least one correctness gate */
+  /** the denominator: decided battles with known correctness for this side */
   correctnessBattles: number;
 }
 
@@ -1093,15 +1092,6 @@ export interface HarnessProfile {
   efficiencyProfile: HarnessEfficiencyRatio[];
   /** decided public battles the two derived sections above were computed over */
   analyzedBattles: number;
-}
-
-/** A side passed a battle when it won or tied every correctness gate that ran; null when none ran. */
-function passedCorrectness(verdict: Verdict | null, side: 'a' | 'b'): boolean | null {
-  const gates = (verdict?.breakdown ?? []).filter(
-    (row) => row.factor !== 'efficiency' && row.result !== 'n/a',
-  );
-  if (gates.length === 0) return null;
-  return gates.every((row) => row.result === side || row.result === 'tie');
 }
 
 function median(values: number[]): number | null {
@@ -1165,12 +1155,11 @@ export async function getHarnessProfile(db: ArenaDatabase, slug: string): Promis
       winner: battles.winner,
       aHarnessId: runA.harnessId,
       bHarnessId: runB.harnessId,
-      verdict: evaluations.verdict,
+      record: battles.record,
     })
     .from(battles)
     .innerJoin(runA, and(eq(runA.battleId, battles.id), eq(runA.side, 'a')))
     .innerJoin(runB, and(eq(runB.battleId, battles.id), eq(runB.side, 'b')))
-    .leftJoin(evaluations, eq(evaluations.battleId, battles.id))
     .where(
       and(
         eq(battles.visibility, 'public'),
@@ -1187,7 +1176,7 @@ export async function getHarnessProfile(db: ArenaDatabase, slug: string): Promis
   for (const row of decided) {
     const side: 'a' | 'b' = row.aHarnessId === harness.id ? 'a' : 'b';
     sideOf.set(row.id, side);
-    const passed = passedCorrectness(row.verdict ?? null, side);
+    const correctness = correctnessOf(row.record, side);
     // Same accounting as the ratings: every battle counts towards `overall` and towards its own
     // category, so the `overall` row is the harness's whole record and a category can be compared
     // against it.
@@ -1205,10 +1194,10 @@ export async function getHarnessProfile(db: ArenaDatabase, slug: string): Promis
       if (row.winner === 'tie') entry.ties += 1;
       else if (row.winner === side) entry.wins += 1;
       else entry.losses += 1;
-      if (passed !== null) {
+      if (correctness.ran) {
         entry.correctnessBattles += 1;
         // correctnessRate accumulates successes here and is divided through below.
-        entry.correctnessRate = (entry.correctnessRate ?? 0) + (passed ? 1 : 0);
+        entry.correctnessRate = (entry.correctnessRate ?? 0) + (correctness.passed ? 1 : 0);
       }
       byCategory.set(category, entry);
     }

@@ -249,8 +249,8 @@ export default async function ExperimentDetailPage({ params }: PageProps) {
         <>
           <h2 className="mt-8 text-sm font-semibold">Wins</h2>
           <p className="mt-1 text-2xs text-fg-subtle">
-            {summary.battles} battle(s) reached a verdict; {summary.comparable} had both sides complete, so
-            only those {summary.comparable} contribute to the metric deltas below.
+            {summary.battles} battle(s) reached a verdict. Both sides finished in {summary.comparable}. Metric
+            deltas use those comparable battles when both sides have an eligible value.
           </p>
           <div className="mt-3 grid gap-3 sm:grid-cols-4">
             {[
@@ -272,9 +272,9 @@ export default async function ExperimentDetailPage({ params }: PageProps) {
 
           <h2 className="mt-8 text-sm font-semibold">Correctness</h2>
           <p className="mt-1 max-w-3xl text-2xs text-fg-subtle">
-            A side is correct on a battle when it passed every correctness gate that actually ran. The rate
-            carries a Wilson interval, which stays honest on a small sample instead of collapsing to a point.
-            Efficiency is deliberately not part of this.
+            A tie alone cannot show that both sides passed. Rates exclude pairs with insufficient correctness
+            evidence. The rate carries a Wilson interval. Efficiency is measured separately. Summaries are
+            saved when generated, so older summaries may reflect earlier calculation rules.
           </p>
           <div className="mt-3">
             <TableWrap>

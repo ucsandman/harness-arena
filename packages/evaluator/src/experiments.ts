@@ -8,6 +8,7 @@ import type {
   Side,
 } from '@harness-arena/protocol';
 import { evidenceStrength, metricDelta, rate } from './stats.js';
+import { classifyBattleEvidence, hasEfficiencyWin } from './experiment-evidence.js';
 
 /**
  * The experiment summary: control vs treatment over a set of battles, as one pure function.
@@ -24,6 +25,7 @@ import { evidenceStrength, metricDelta, rate } from './stats.js';
 export const CORRECTNESS_FACTORS = ['completion', 'tests', 'regressions', 'assertions', 'build'] as const;
 
 const PAIRED_METRICS = ['tokens_total', 'cost_usd', 'duration_ms'] as const satisfies readonly MetricKey[];
+type BattleEvidenceCategory = ReturnType<typeof classifyBattleEvidence>['category'];
 
 export interface ExperimentBattleInput {
   record: BattleRecord;
@@ -48,17 +50,9 @@ function otherSide(side: Side): Side {
   return side === 'a' ? 'b' : 'a';
 }
 
-/**
- * Did this side pass every correctness gate that actually ran? A breakdown row naming the other side
- * means this side lost that gate; `tie` means both sides cleared it; `n/a` means the gate could not
- * run and proves nothing either way. A battle with no gate that ran is not counted at all.
- */
+/** Unknown/unpaired evidence is excluded from correctness rates; completed failure is counted. */
 export function correctnessOf(record: BattleRecord, side: Side): { ran: boolean; passed: boolean } {
-  const rows = (record.verdict?.breakdown ?? []).filter(
-    (row) => (CORRECTNESS_FACTORS as readonly string[]).includes(row.factor) && row.result !== 'n/a',
-  );
-  if (rows.length === 0) return { ran: false, passed: false };
-  return { ran: true, passed: !rows.some((row) => row.result === otherSide(side)) };
+  return classifyBattleEvidence(record).correctness[side];
 }
 
 /** A metric both sides can be compared on: a real number the adapter observed, never an estimate. */
@@ -91,7 +85,7 @@ function deltaPoints(control: RateSummary, treatment: RateSummary): number | nul
  * Everything the experiment page, the CLI and the MCP tool show, from the battle records alone.
  *
  * "comparable" means both sides completed their run in that battle, so their metrics describe the
- * same work; correctness is counted over the battles where at least one correctness gate ran.
+ * same work; correctness is counted only where paired receipts establish passing or failing gates.
  */
 export function computeExperimentSummary(battles: readonly ExperimentBattleInput[]): ExperimentSummary {
   const decided = battles.filter((entry) => entry.record.verdict !== null);
@@ -103,6 +97,7 @@ export function computeExperimentSummary(battles: readonly ExperimentBattleInput
   let controlPassed = 0;
   let treatmentPassed = 0;
   let gated = 0;
+  const classifications: BattleEvidenceCategory[] = [];
 
   const comparableEntries: ExperimentBattleInput[] = [];
   const byCategory = new Map<
@@ -113,15 +108,25 @@ export function computeExperimentSummary(battles: readonly ExperimentBattleInput
   for (const entry of decided) {
     const treatment = entry.treatmentSide;
     const control = otherSide(treatment);
-    const winner = entry.record.verdict?.winner ?? 'inconclusive';
+    const evidence = classifyBattleEvidence(entry.record);
+    classifications.push(evidence.category);
+    const recordedWinner = entry.record.verdict?.winner ?? 'inconclusive';
+    const unsupportedEfficiency = hasEfficiencyWin(entry.record) && evidence.category !== 'verified_win';
+    const winner =
+      unsupportedEfficiency ||
+      (recordedWinner === 'tie' &&
+        evidence.category !== 'genuine_tie' &&
+        evidence.category !== 'both_failing')
+        ? 'inconclusive'
+        : recordedWinner;
     if (winner === 'tie') ties += 1;
     else if (winner === 'inconclusive') inconclusive += 1;
     else if (winner === treatment) treatmentWins += 1;
     else controlWins += 1;
 
-    const controlCorrect = correctnessOf(entry.record, control);
-    const treatmentCorrect = correctnessOf(entry.record, treatment);
-    const ran = controlCorrect.ran || treatmentCorrect.ran;
+    const controlCorrect = evidence.correctness[control];
+    const treatmentCorrect = evidence.correctness[treatment];
+    const ran = controlCorrect.ran && treatmentCorrect.ran;
     if (ran) {
       gated += 1;
       if (controlCorrect.passed) controlPassed += 1;
@@ -175,14 +180,28 @@ export function computeExperimentSummary(battles: readonly ExperimentBattleInput
     conclusions.push('No battle reached a verdict, so this experiment shows nothing yet.');
   } else {
     if (gated === 0) {
+      const hasChecks = decided.some(
+        ({ record }) =>
+          record.spec.evaluation.tests ||
+          record.spec.evaluation.assertions.length ||
+          ['build', 'lint', 'typecheck'].some(
+            (kind) => record.spec.evaluation[kind as 'build' | 'lint' | 'typecheck']?.length,
+          ) ||
+          record.evaluation?.results.some((result) =>
+            ['repo-tests', 'assertions', 'build-checks'].includes(result.evaluatorId),
+          ) ||
+          record.verdict?.breakdown.some((row) => ['tests', 'assertions', 'build'].includes(row.factor)),
+      );
       conclusions.push(
-        'No correctness gate (tests, assertions, build) ran in ' +
+        (hasChecks
+          ? 'No comparable correctness results were available in '
+          : 'No correctness gate (tests, assertions, build) ran in ') +
           String(decided.length) +
           ' battle(s), so correctness could not be compared.',
       );
     } else if (correctnessDelta === null || Math.round(correctnessDelta) === 0) {
       conclusions.push(
-        'Treatment and control were equally correct at ' +
+        'Treatment and control had the same correctness pass rate of ' +
           percent(treatmentRate.rate) +
           ' over ' +
           String(gated) +
@@ -210,8 +229,20 @@ export function computeExperimentSummary(battles: readonly ExperimentBattleInput
       if (changePercent === 0) return null;
       const direction = changePercent > 0 ? 'more' : 'less';
       const improved = correctnessDelta !== null && correctnessDelta > 0;
+      // Preserve the exact prose of old winner-only exports. Their verdicts are historical, not a
+      // source of correctness passes; every receipt-bearing or tied record uses the evidence rules.
+      const legacyWinnerOnly = decided.every(
+        ({ record }) =>
+          record.evaluation === null &&
+          record.verdict?.breakdown.length === 0 &&
+          (record.verdict.winner === 'a' || record.verdict.winner === 'b') &&
+          !hasEfficiencyWin(record) &&
+          !record.spec.evaluation.tests &&
+          record.spec.evaluation.assertions.length === 0 &&
+          !(['build', 'lint', 'typecheck'] as const).some((kind) => record.spec.evaluation[kind]?.length),
+      );
       const qualifier =
-        changePercent > 0
+        changePercent > 0 && (gated === decided.length || legacyWinnerOnly)
           ? improved
             ? ' while improving correctness'
             : ' without improving correctness'
@@ -235,6 +266,31 @@ export function computeExperimentSummary(battles: readonly ExperimentBattleInput
       metricSentence('wall-clock time', duration),
     ]) {
       if (sentence) conclusions.push(sentence);
+    }
+
+    if (
+      classifications.some((category) => category === 'both_failing' || category === 'unequal_coverage') ||
+      decided.some(
+        (entry, index) => entry.record.verdict?.winner === 'tie' && classifications[index] === 'inconclusive',
+      )
+    ) {
+      const count = (category: BattleEvidenceCategory) =>
+        classifications.filter((value) => value === category).length;
+      conclusions.push(
+        'Evidence: verified wins ' +
+          String(count('verified_win')) +
+          ', passing ties ' +
+          String(count('genuine_tie')) +
+          ', both failing ' +
+          String(count('both_failing')) +
+          ', unequal coverage ' +
+          String(count('unequal_coverage')) +
+          ', inconclusive ' +
+          String(count('inconclusive')) +
+          ' over ' +
+          String(decided.length) +
+          ' battle(s).',
+      );
     }
 
     conclusions.push(

@@ -2,6 +2,12 @@
 
 One line per break; a full entry when the fix took more than one attempt. Newest first.
 
+## 2026-12-31 Completion ties inflated experiment pass rates
+
+The battle verdict correctly withheld an efficiency win, but three consumers counted a tied stage
+as a pass. Check both treatment orders through the shared classifier and the rendered summary.
+For packaged CLI tests, set an explicit project-local npm prefix before installing the archive.
+
 ## 2026-12-31 Interrupted checks could decide a battle
 
 The evaluator suite passed while partial test output could still name a winner. Replay interruptions

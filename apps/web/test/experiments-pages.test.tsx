@@ -99,6 +99,9 @@ describe('/experiments/[id]', () => {
     expect(html).toContain('control wins');
     expect(html).toContain('treatment wins');
     expect(html).toContain('1 battle(s) reached a verdict');
+    expect(html).toContain('correctness evidence. The rate carries a Wilson interval');
+    expect(html).toContain('older summaries may reflect earlier calculation rules');
+    expect(html).toContain('when both sides have an eligible value');
     // one battle is below the minimum for even a weak conclusion, and the page says so with the count
     expect(html).toContain('is below the 5 needed for even a weak conclusion');
     expect(html).toContain('evidence: none');

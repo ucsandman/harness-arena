@@ -81,6 +81,51 @@ describe('harness profile, derived sections', () => {
     await handle.close();
   });
 
+  it('does not count tied failed or unknown gates as passes', async () => {
+    const failed = buildRecord({
+      visibility: 'public',
+      harnessA: V1,
+      winner: 'tie',
+      category: 'debugging',
+      breakdown: [{ factor: 'tests', result: 'tie' }],
+    });
+    failed.evaluation = {
+      results: (['a', 'b'] as const).map((side) => ({
+        evaluatorId: 'repo-tests',
+        kind: 'deterministic' as const,
+        side,
+        status: 'failed' as const,
+        score: null,
+        summary: 'Tests failed',
+        details: { passed: 1, failed: 1, total: 2, exitCode: 1 },
+        durationMs: 1,
+      })),
+      comparisons: [],
+      evidence: [],
+      unavailable: [],
+      completedAt: failed.createdAt,
+    };
+    const unknown = buildRecord({
+      visibility: 'public',
+      harnessA: V1,
+      winner: 'tie',
+      category: 'debugging',
+      breakdown: [{ factor: 'tests', result: 'tie' }],
+    });
+    await upsertBattleFromRecord(handle.db, { record: failed });
+    await upsertBattleFromRecord(handle.db, { record: unknown });
+
+    const profile = await getHarnessProfile(handle.db, SLUG);
+    expect(profile?.categoryPerformance.find((entry) => entry.category === 'overall')).toMatchObject({
+      battles: 2,
+      wins: 0,
+      losses: 0,
+      ties: 2,
+      correctnessBattles: 1,
+      correctnessRate: 0,
+    });
+  });
+
   it('counts every battle towards overall and its own category, with the correctness denominator', async () => {
     await seedHistory(handle);
     const profile = await getHarnessProfile(handle.db, SLUG);
