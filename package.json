@@ -24,7 +24,8 @@
     "db:generate": "pnpm --filter @harness-arena/database run generate",
     "db:migrate": "pnpm --filter @harness-arena/database run migrate",
     "db:seed": "pnpm --filter @harness-arena/database run seed",
-    "verify": "pnpm lint && pnpm typecheck && pnpm test && pnpm build"
+    "verify": "pnpm lint && pnpm typecheck && pnpm test && pnpm build",
+    "pack:cli": "node scripts/pack-cli.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.0",

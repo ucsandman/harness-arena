@@ -19,3 +19,4 @@ Thumbs.db
 .playwright-mcp/
 .offlocal/
 apps/web/lib/generated/
+/harness-arena-*.tgz

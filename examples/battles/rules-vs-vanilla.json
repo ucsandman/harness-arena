@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "title": "Agnostic AI public rules versus vanilla, normalize retries",
+  "task": {
+    "kind": "prompt",
+    "prompt": "Use apply_patch to create only retry.cjs in the current working directory. Export a single function via module.exports. It takes a retry count and returns it unchanged if it is an integer in [0, 5]. For larger integers return 5. For negative integers, non-integers and non-numbers return 0. No dependencies. Do not run commands. Do not access anything outside this workspace or use network services."
+  },
+  "repository": {
+    "source": "empty"
+  },
+  "competitors": {
+    "a": {
+      "label": "Agnostic AI public rules",
+      "agent": {
+        "id": "codex",
+        "model": "gpt-6-luna",
+        "args": []
+      },
+      "harness": {
+        "source": "./codex-rules"
+      }
+    },
+    "b": {
+      "label": "Vanilla",
+      "agent": {
+        "id": "codex",
+        "model": "gpt-6-luna",
+        "args": []
+      },
+      "harness": {
+        "source": "vanilla"
+      }
+    }
+  },
+  "limits": {
+    "timeoutMs": 90000,
+    "maxTurns": 3
+  },
+  "evaluation": {
+    "assertions": [
+      {
+        "type": "file-exists",
+        "path": "retry.cjs"
+      },
+      {
+        "type": "file-contains",
+        "path": "retry.cjs",
+        "pattern": "module[.]exports"
+      }
+    ]
+  },
+  "privacy": {
+    "upload": "none"
+  }
+}
