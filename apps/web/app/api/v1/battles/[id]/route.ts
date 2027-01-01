@@ -25,6 +25,7 @@ import {
 } from '@/lib/api';
 import { MAX_PAGE_EVENTS, clampSelfReported, loadEvents, ownedBattle } from '@/lib/battles';
 import { db } from '@/lib/db';
+import { clearHeadToHead } from '@/lib/head-to-head';
 import { battleLinks } from '@/lib/links';
 
 export const dynamic = 'force-dynamic';
@@ -144,9 +145,11 @@ export async function PATCH(request: Request, ctx: Context): Promise<Response> {
     { ownerUserId: auth.auth.user.id },
   );
   if (patch.visibility) await setBattleVisibility(dbh, id, auth.auth.user.id, patch.visibility);
+  clearHeadToHead();
   // ratings move on a public, completed, non-demo battle only, so publishing is what counts it
   if (visibility === 'public' && next.status === 'completed' && !next.demo) {
     await applyBattleToRatings(dbh, next);
+    clearHeadToHead();
   }
 
   return apiJson({

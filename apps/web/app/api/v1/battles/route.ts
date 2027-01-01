@@ -15,6 +15,7 @@ import {
 import { apiError, apiJson, apiTransitionError, parseWith, readJsonBody, requireDevice } from '@/lib/api';
 import { clampSelfReported } from '@/lib/battles';
 import { db } from '@/lib/db';
+import { clearHeadToHead } from '@/lib/head-to-head';
 import { battleLinks } from '@/lib/links';
 import { buildPendingRecord } from '@/lib/pending-battle';
 
@@ -81,9 +82,11 @@ export async function POST(request: Request): Promise<Response> {
     { a: { harnessId: upserted.harnessIds.a }, b: { harnessId: upserted.harnessIds.b } },
     { ownerUserId: auth.auth.user.id },
   );
+  clearHeadToHead();
   // ratings move on a public, completed, non-demo battle only: a private result has nothing to audit
   if (visibility === 'public' && record.status === 'completed' && !record.demo) {
     await applyBattleToRatings(dbh, record);
+    clearHeadToHead();
   }
 
   const response = createBattleResponseSchema.parse(battleLinks(record.id));

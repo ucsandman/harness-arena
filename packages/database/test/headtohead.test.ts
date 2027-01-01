@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ArenaDb } from '../src/client.js';
 import { benchmarkVersions, benchmarks } from '../src/schema/index.js';
-import { getHeadToHead, listOpponents } from '../src/headtohead.js';
+import { getHeadToHead, getPairHistory, headToHeadFromHistory, listOpponents } from '../src/headtohead.js';
 import { upsertBattleFromRecord } from '../src/queries.js';
 import type { HarnessFixture, RecordFixtureOptions } from './helpers.js';
 import { buildRecord, freshDb } from './helpers.js';
@@ -165,6 +165,51 @@ describe('head-to-head', () => {
     });
     expect(window?.battles).toBe(1);
     expect(window?.filter.since).toBe('2026-08-15T00:00:00.000Z');
+  });
+
+  it('counts a stored history exactly as the query does, under every filter', async () => {
+    const agents = ['claude-code', 'codex'];
+    const categories = ['debugging', 'refactoring', 'frontend'];
+    const winners = ['a', 'b', 'tie', 'inconclusive'] as const;
+    for (let i = 0; i < 12; i += 1) {
+      const agent = agents[i % 2];
+      const cloud = i % 3 === 0;
+      await store({
+        harnessA: i % 4 === 0 ? rival : i % 5 === 0 ? superclaudeNext : superclaude,
+        harnessB: i % 4 === 0 ? superclaude : rival,
+        winner: winners[i % 4],
+        category: categories[i % 3],
+        agentA: agent,
+        agentB: agent,
+        ...(cloud ? { eligible: true, verificationKind: 'cloud' as const } : {}),
+        repositoryCommit: `eeeeee${String(i).padStart(2, '0')}`,
+        createdAt: new Date(Date.UTC(2026, 7, 1 + i, 10)).toISOString(),
+      });
+    }
+
+    // through JSON, because that is how a cache hands it back
+    const history = JSON.parse(
+      JSON.stringify(await getPairHistory(handle.db, 'acme--superclaude', 'acme--rival')),
+    );
+    expect(history.battles).toHaveLength(12);
+
+    const filters = [
+      {},
+      { since: 'not a date' },
+      { since: '2026-08-04T10:00:00.000Z', until: '2026-08-09T10:00:00.000Z' },
+      { commit: 'f00ba' },
+      { benchmarkSlug: 'no-such-pack' },
+      ...agents.map((agentId) => ({ agentId })),
+      ...(['debugging', 'refactoring', 'frontend', 'overall'] as const).map((category) => ({ category })),
+      ...(['verified', 'community'] as const).map((pool) => ({ pool })),
+      { agentId: 'codex', pool: 'community' as const, category: 'refactoring' as const },
+    ];
+    for (const filter of filters) {
+      expect(headToHeadFromHistory(history, filter)).toEqual(
+        await getHeadToHead(handle.db, 'acme--superclaude', 'acme--rival', filter),
+      );
+    }
+    expect(await getPairHistory(handle.db, 'acme--superclaude', 'nope')).toBeNull();
   });
 
   it('filters by benchmark pack', async () => {

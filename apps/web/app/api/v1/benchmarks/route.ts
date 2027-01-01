@@ -13,6 +13,7 @@ import { BenchmarkOwnershipError, listBenchmarks, publishBenchmark } from '@harn
 import { apiError, apiJson, optionalViewer, parseWith, readJsonBody, requireDevice } from '@/lib/api';
 import { absoluteUrl } from '@/lib/env';
 import { db } from '@/lib/db';
+import { clearHeadToHead } from '@/lib/head-to-head';
 
 export const dynamic = 'force-dynamic';
 
@@ -54,6 +55,7 @@ export async function POST(request: Request): Promise<Response> {
   const dbh = await db();
   try {
     const published = await publishBenchmark(dbh, pack, { ownerUserId: auth.auth.user.id, versionId });
+    clearHeadToHead();
     const response = uploadBenchmarkResponseSchema.parse({
       versionId: published.version.id,
       slug: published.benchmark.slug,

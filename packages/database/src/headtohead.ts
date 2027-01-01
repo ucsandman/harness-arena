@@ -17,6 +17,11 @@ import { mapCategory } from './ratings.js';
  * because "we fought nine times and seven were inconclusive" is the important part of that record.
  */
 
+/** The newest battles one record counts. */
+const COUNTED_BATTLES = 500;
+/** The newest battles of a pair kept as its history; filters narrow this set. */
+const PAIR_HISTORY_BATTLES = 2000;
+
 const subjectRun = alias(battleRuns, 'h2h_subject_run');
 const opponentRun = alias(battleRuns, 'h2h_opponent_run');
 const subjectVersion = alias(harnessVersions, 'h2h_subject_version');
@@ -131,8 +136,24 @@ export async function getHeadToHead(
   ]);
   if (!subject || !opponent) return null;
 
-  const rows = await battlesBetween(db, subject.id, opponent.id, filter, 500);
+  const rows = await battlesBetween(db, subject.id, opponent.id, filter, COUNTED_BATTLES);
+  return tallyHeadToHead(subject, opponent, rows, filter);
+}
 
+type CountedRow = {
+  id: string;
+  winner: FoughtRow['winner'];
+  createdAt: Date | string;
+  subjectSide: 'a' | 'b';
+};
+
+/** The one place a set of battles becomes a record, so a stored history and a live query agree. */
+function tallyHeadToHead(
+  subject: { slug: string; name: string },
+  opponent: { slug: string; name: string },
+  rows: CountedRow[],
+  filter: HeadToHeadFilter,
+): HeadToHead {
   let wins = 0;
   let losses = 0;
   let ties = 0;
@@ -155,10 +176,119 @@ export async function getHeadToHead(
     inconclusive,
     battles: decided,
     winRate: decided === 0 ? null : wins / decided,
-    lastBattleAt: rows[0]?.createdAt.toISOString() ?? null,
+    lastBattleAt: rows[0] ? new Date(rows[0].createdAt).toISOString() : null,
     recentBattleIds: rows.slice(0, 10).map((row) => row.id),
     filter,
   };
+}
+
+/** One battle of a pair with every field a filter can ask about. Plain JSON, so it can be stored. */
+export interface PairBattle {
+  id: string;
+  title: string;
+  category: string | null;
+  winner: 'a' | 'b' | 'tie' | 'inconclusive' | null;
+  createdAt: string;
+  verificationKind: string;
+  subjectSide: 'a' | 'b';
+  subjectAgentId: string | null;
+  opponentAgentId: string | null;
+  subjectCommit: string | null;
+  benchmarkSlug: string | null;
+}
+
+export interface PairHistory {
+  subject: { slug: string; name: string };
+  opponent: { slug: string; name: string };
+  /** public, completed battles, newest first */
+  battles: PairBattle[];
+}
+
+/**
+ * Everything two harnesses fought, unfiltered, or null when either is not in the catalogue. A caller
+ * that keeps this answers every filter from `headToHeadFromHistory` without going back to the
+ * database, however many combinations of filters a visitor or a crawler walks through.
+ */
+export async function getPairHistory(
+  db: ArenaDatabase,
+  subjectSlug: string,
+  opponentSlug: string,
+): Promise<PairHistory | null> {
+  const [subject, opponent] = await Promise.all([
+    harnessBySlug(db, subjectSlug),
+    harnessBySlug(db, opponentSlug),
+  ]);
+  if (!subject || !opponent) return null;
+
+  const rows = await db
+    .select({
+      id: battles.id,
+      title: battles.title,
+      category: battles.category,
+      winner: battles.winner,
+      createdAt: battles.createdAt,
+      verificationKind: battles.verificationKind,
+      subjectSide: subjectRun.side,
+      subjectAgentId: subjectRun.agentId,
+      opponentAgentId: opponentRun.agentId,
+      subjectCommit: subjectVersion.commit,
+      benchmarkSlug: benchmarks.slug,
+    })
+    .from(battles)
+    .innerJoin(subjectRun, eq(subjectRun.battleId, battles.id))
+    .innerJoin(opponentRun, eq(opponentRun.battleId, battles.id))
+    .leftJoin(subjectVersion, eq(subjectVersion.id, subjectRun.harnessVersionId))
+    .leftJoin(benchmarkVersions, eq(benchmarkVersions.id, battles.benchmarkVersionId))
+    .leftJoin(benchmarks, eq(benchmarks.id, benchmarkVersions.benchmarkId))
+    .where(
+      and(
+        eq(battles.visibility, 'public'),
+        eq(battles.status, 'completed'),
+        eq(subjectRun.harnessId, subject.id),
+        eq(opponentRun.harnessId, opponent.id),
+        or(
+          and(eq(subjectRun.side, 'a'), eq(opponentRun.side, 'b')),
+          and(eq(subjectRun.side, 'b'), eq(opponentRun.side, 'a')),
+        ),
+      ),
+    )
+    .orderBy(desc(battles.createdAt), desc(battles.id))
+    .limit(PAIR_HISTORY_BATTLES);
+
+  return {
+    subject: { slug: subject.slug, name: subject.name },
+    opponent: { slug: opponent.slug, name: opponent.name },
+    battles: rows.map((row) => ({
+      ...row,
+      subjectSide: row.subjectSide as 'a' | 'b',
+      createdAt: row.createdAt.toISOString(),
+    })),
+  };
+}
+
+/** The record under `filter`, counted from a stored history exactly as `getHeadToHead` counts it. */
+export function headToHeadFromHistory(history: PairHistory, filter: HeadToHeadFilter = {}): HeadToHead {
+  const since = filter.since ? new Date(filter.since).getTime() : Number.NaN;
+  const until = filter.until ? new Date(filter.until).getTime() : Number.NaN;
+  const kind = filter.pool ? (filter.pool === 'verified' ? 'cloud' : 'local') : null;
+  const { agentId, commit, benchmarkSlug, category } = filter;
+
+  const rows = history.battles
+    .filter((row) => {
+      const at = new Date(row.createdAt).getTime();
+      if (agentId && (row.subjectAgentId !== agentId || row.opponentAgentId !== agentId)) return false;
+      if (kind && row.verificationKind !== kind) return false;
+      if (commit && !row.subjectCommit?.startsWith(commit)) return false;
+      if (benchmarkSlug && row.benchmarkSlug !== benchmarkSlug) return false;
+      // an unreadable date is ignored, as it is in the query
+      if (!Number.isNaN(since) && at < since) return false;
+      if (!Number.isNaN(until) && at > until) return false;
+      return true;
+    })
+    .slice(0, COUNTED_BATTLES)
+    .filter((row) => !category || category === 'overall' || mapCategory(row.category) === category);
+
+  return tallyHeadToHead(history.subject, history.opponent, rows, filter);
 }
 
 /**

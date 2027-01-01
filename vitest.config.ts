@@ -14,6 +14,8 @@ export default defineConfig({
       '@harness-arena/harness': r('./packages/harness/src/index.ts'),
       '@harness-arena/evaluator': r('./packages/evaluator/src/index.ts'),
       '@harness-arena/database': r('./packages/database/src/index.ts'),
+      // outside a Next server its cache throws; tests read through unless they mock it themselves
+      'next/cache': r('./apps/web/test/stubs/next-cache.ts'),
       // apps/web uses the Next.js "@/*" path alias; test.include already covers apps/web/test
       '@/': `${r('./apps/web')}/`,
     },

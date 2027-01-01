@@ -11,13 +11,7 @@ import {
   type RatingCategory,
   type RatingPool,
 } from '@harness-arena/protocol';
-import {
-  getBattle,
-  getHarnessBySlug,
-  getHarnessProfile,
-  getHeadToHead,
-  listBenchmarks,
-} from '@harness-arena/database';
+import { headToHeadFromHistory } from '@harness-arena/database';
 import { Badge } from '@/components/ui/Badge';
 import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/Card';
 import { CodeBlock } from '@/components/ui/CodeBlock';
@@ -26,9 +20,9 @@ import { SectionHeading } from '@/components/ui/SectionHeading';
 import { Stat } from '@/components/ui/Stat';
 import { Table, TBody, TD, TH, THead, TR, TableWrap } from '@/components/ui/Table';
 import { BRAND } from '@/lib/brand';
-import { db } from '@/lib/db';
 import { cn } from '@/lib/cn';
 import { formatPercent, formatUtcDate } from '@/lib/format';
+import { getHeadToHeadData } from '@/lib/head-to-head';
 
 export const dynamic = 'force-dynamic';
 
@@ -89,6 +83,9 @@ function FilterChip({
   return (
     <Link
       href={target}
+      // filters multiply into thousands of addresses for one page: nothing to index, nothing to preload
+      rel="nofollow"
+      prefetch={false}
       aria-current={active ? 'true' : undefined}
       className={cn(
         'rounded-full border px-2.5 py-0.5 text-2xs font-medium',
@@ -106,7 +103,6 @@ function FilterChip({
 export default async function HeadToHeadPage({ params, searchParams }: PageProps) {
   const { slug, other } = await params;
   const query = await searchParams;
-  const dbh = await db();
 
   const category: RatingCategory | undefined = ratingCategorySchema.safeParse(query.category).data;
   const pool: RatingPool | undefined = ratingPoolSchema.safeParse(query.pool).data;
@@ -122,29 +118,22 @@ export default async function HeadToHeadPage({ params, searchParams }: PageProps
     ...(since ? { since } : {}),
   };
 
-  const record = await getHeadToHead(dbh, slug, other, filter);
-  if (!record) notFound();
+  const data = await getHeadToHeadData(slug, other);
+  if (!data) notFound();
 
-  const [subjectHarness, opponentHarness, subjectProfile, benchmarks, battleRows] = await Promise.all([
-    getHarnessBySlug(dbh, slug),
-    getHarnessBySlug(dbh, other),
-    getHarnessProfile(dbh, slug),
-    listBenchmarks(dbh, { limit: 20 }),
-    Promise.all(record.recentBattleIds.map((id) => getBattle(dbh, id))),
-  ]);
-
-  const agents = [...new Set((subjectProfile?.ratings ?? []).map((rating) => rating.agentId))].sort();
+  const { agents, benchmarkSlugs } = data;
+  const record = headToHeadFromHistory(data.history, filter);
+  const recent = new Set(record.recentBattleIds);
+  const battles = data.history.battles.filter((battle) => recent.has(battle.id));
   const current: Query = { agent, category, pool, benchmark, since };
-  const battles = battleRows.flatMap((found) => (found ? [found.battle] : []));
 
   // `--a`/`--b` take what the CLI can resolve: a URL or a local path, never a catalogue slug. Showing
   // the slug here would hand over a command that fails on the first run.
-  const sideRef = (harness: { sourceUrl: string | null; slug: string } | null, fallback: string): string =>
-    harness?.sourceUrl ?? (harness?.slug === 'vanilla' ? 'vanilla' : fallback);
+  const sideRef = (sourceUrl: string | null, harness: string): string => sourceUrl ?? harness;
   const command = [
     `${BRAND.cli.bin} challenge create`,
-    `--a ${sideRef(subjectHarness, slug)}`,
-    `--b ${sideRef(opponentHarness, other)}`,
+    `--a ${sideRef(data.subjectSourceUrl, slug)}`,
+    `--b ${sideRef(data.opponentSourceUrl, other)}`,
     `--agent ${agent ?? agents[0] ?? 'claude-code'}`,
     '--task ./task.md',
     '--repo https://github.com/owner/repo',
@@ -195,6 +184,7 @@ export default async function HeadToHeadPage({ params, searchParams }: PageProps
           <CardTitle>Filters</CardTitle>
           <Link
             href={href(slug, other, {})}
+            prefetch={false}
             className="text-2xs text-accent hover:underline"
             aria-label="Clear every filter"
           >
@@ -259,7 +249,7 @@ export default async function HeadToHeadPage({ params, searchParams }: PageProps
             ))}
           </div>
 
-          {benchmarks.length > 0 ? (
+          {benchmarkSlugs.length > 0 ? (
             <div className="flex flex-wrap items-center gap-2">
               <span className="w-20 shrink-0 text-2xs font-medium uppercase tracking-wide text-fg-muted">
                 Benchmark
@@ -267,14 +257,14 @@ export default async function HeadToHeadPage({ params, searchParams }: PageProps
               <FilterChip href={href(slug, other, { ...current, benchmark: undefined })} active={!benchmark}>
                 any
               </FilterChip>
-              {benchmarks.map((pack) => (
+              {benchmarkSlugs.map((pack) => (
                 <FilterChip
-                  key={pack.slug}
+                  key={pack}
                   mono
-                  href={href(slug, other, { ...current, benchmark: pack.slug })}
-                  active={benchmark === pack.slug}
+                  href={href(slug, other, { ...current, benchmark: pack })}
+                  active={benchmark === pack}
                 >
-                  {pack.slug}
+                  {pack}
                 </FilterChip>
               ))}
             </div>
@@ -352,7 +342,7 @@ export default async function HeadToHeadPage({ params, searchParams }: PageProps
                         {battle.category ?? '—'}
                       </TD>
                       <TD mono className="text-fg-muted">
-                        {formatUtcDate(battle.createdAt.toISOString())}
+                        {formatUtcDate(battle.createdAt)}
                       </TD>
                     </TR>
                   ))}
